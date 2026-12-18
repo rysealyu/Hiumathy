@@ -1,15 +1,16 @@
-# Local development only: PostgreSQL for the bot and tests, matching DATABASE_URL in .env.example.
-# The password is a throwaway default. Production uses its own setup and secrets (#16).
+# Local development only: PostgreSQL for the bot and tests. Production has its own setup (#16).
+# Reads POSTGRES_PASSWORD and POSTGRES_PORT from .env (see .env.example).
 services:
   postgres:
     image: postgres:17
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # No default: each developer picks their own in .env, so there is no shared password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
       POSTGRES_DB: hiumathy
     ports:
       # Only this machine can connect. Without 127.0.0.1 Docker listens on every network.
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
