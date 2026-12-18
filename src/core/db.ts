@@ -14,7 +14,7 @@ export interface DatabaseHandle {
 
 export const MIGRATIONS_FOLDER: string = join(import.meta.dir, "..", "..", "migrations");
 
-// The only place the bot opens database connections. Features receive `db`, never a URL.
+// The only place the bot opens database connections. Features use `db` from their BotContext.
 export function openDatabase(databaseUrl: string): DatabaseHandle {
   const client = new SQL(databaseUrl);
   const db = drizzle({ client, schema });
