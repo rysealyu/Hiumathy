@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hiumathy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/hiumathy
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run typecheck
+      - name: Migrations have no conflicts (two PRs added migrations in parallel)
+        run: bun run db:check
+      - name: Schema changes have a generated migration
+        run: |
+          bun run db:generate
+          if [ -n "$(git status --porcelain migrations)" ]; then
+            echo "src/core/schema.ts changed without a migration. Run: bun run db:generate"
+            git status --porcelain migrations
+            exit 1
+          fi
+      - name: Migrations apply to Postgres
+        run: bun run db:migrate
+      - run: bun test
