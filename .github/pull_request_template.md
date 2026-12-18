@@ -41,4 +41,3 @@ Closes #
 - Model:
 - Platform/Tool:
 - Human Oversight: <!-- fully reviewed | partially reviewed | unreviewed -->
-- Prompt Summary:
