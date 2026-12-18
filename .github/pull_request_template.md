@@ -5,7 +5,7 @@ Open as a draft until every box below is ticked, then mark it ready for review.
 
 ## What changed
 
-<!-- What this PR does and why. On merge this becomes the commit message, so it should make sense on its own. Avoid @mentions here. -->
+<!-- A plain explanation of what was done and why, with no fluff, in 150 words or fewer. On merge this becomes the commit message, so it should make sense on its own. Avoid @mentions here. -->
 
 Closes #
 
