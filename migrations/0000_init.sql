@@ -1,0 +1,2 @@
+-- Base migration. There are no tables yet: each feature issue adds its own
+-- with `bun run db:generate`.

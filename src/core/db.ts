@@ -1,0 +1,28 @@
+import { SQL } from "bun";
+import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
+import { migrate } from "drizzle-orm/bun-sql/migrator";
+
+import * as schema from "./schema.ts";
+
+export type Database = BunSQLDatabase<typeof schema>;
+
+export interface DatabaseHandle {
+  readonly db: Database;
+  close(): Promise<void>;
+}
+
+export const MIGRATIONS_FOLDER: string = new URL("../../migrations", import.meta.url).pathname;
+
+// The only place the bot opens database connections. Features receive `db`, never a URL.
+export function openDatabase(databaseUrl: string): DatabaseHandle {
+  const client = new SQL(databaseUrl);
+  const db = drizzle({ client, schema });
+  return {
+    db,
+    close: () => client.close(),
+  };
+}
+
+export async function runMigrations(db: Database): Promise<void> {
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+}
