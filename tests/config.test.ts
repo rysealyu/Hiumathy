@@ -13,6 +13,8 @@ function makeValidEnv(
     OFFICERS_ROLE_ID: "100000000000000001",
     MEMBERS_ROLE_ID: "100000000000000002",
     ACTION_LOG_CHANNEL_ID: "100000000000000003",
+    ANNOUNCEMENTS_CHANNEL_ID: "100000000000000004",
+    ANNOUNCEMENT_SCREENING_CHANNEL_ID: "100000000000000005",
     HOUSE_ROLE_IDS: "pokemon:100000000000000010, kirby:100000000000000011",
     ...overrides,
   };
@@ -39,6 +41,8 @@ describe("loadConfig", () => {
       },
       channels: {
         actionLog: "100000000000000003",
+        announcements: "100000000000000004",
+        announcementScreening: "100000000000000005",
       },
       enabledModules: [...ALL_MODULES],
     });
@@ -50,6 +54,14 @@ describe("loadConfig", () => {
 
     const blankKey = loadConfig(makeValidEnv({ LLM_API_KEY: "   " }));
     expect(blankKey.llm.apiKey).toBeUndefined();
+  });
+
+  test("loads the configured announcement screening channel ID", () => {
+    const config = loadConfig(
+      makeValidEnv({ ANNOUNCEMENT_SCREENING_CHANNEL_ID: "100000000000000020" }),
+    );
+
+    expect(config.channels.announcementScreening).toBe("100000000000000020");
   });
 
   test("fails fast with a clear message listing all missing required variables", () => {
@@ -70,6 +82,8 @@ describe("loadConfig", () => {
       "OFFICERS_ROLE_ID is required",
       "MEMBERS_ROLE_ID is required",
       "ACTION_LOG_CHANNEL_ID is required",
+      "ANNOUNCEMENTS_CHANNEL_ID is required",
+      "ANNOUNCEMENT_SCREENING_CHANNEL_ID is required",
       "HOUSE_ROLE_IDS is required",
     ]);
   });
@@ -95,6 +109,7 @@ describe("loadConfig", () => {
       loadConfig(
         makeValidEnv({
           OFFICERS_ROLE_ID: "not-a-snowflake",
+          ANNOUNCEMENTS_CHANNEL_ID: "not-a-channel-id",
           HOUSE_ROLE_IDS: "pokemon:bad-id,broken-entry",
         }),
       );
@@ -106,6 +121,7 @@ describe("loadConfig", () => {
     const error = thrown as ConfigError;
     expect(error.issues).toEqual([
       "OFFICERS_ROLE_ID must be a numeric Discord ID (17-20 digits)",
+      "ANNOUNCEMENTS_CHANNEL_ID must be a numeric Discord ID (17-20 digits)",
       'HOUSE_ROLE_IDS role ID for "pokemon" must be a numeric Discord ID (17-20 digits)',
       'HOUSE_ROLE_IDS entry "broken-entry" must follow the format name:roleId',
     ]);
