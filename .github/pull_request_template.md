@@ -36,7 +36,11 @@ Closes #
 
 **AI Disclosure**
 
-<!-- Write this yourself, not an agent: what the LLM did and whether it came up with the idea, wrote the code, or reviewed it. If no LLM was used, write "None". -->
+<!--
+If no LLM was used, write "None".
+An agent that opens the PR fills in Model and Platform/Tool from its own environment, and replaces this comment with one sentence on what the LLM did: came up with the idea, wrote the code, or reviewed it.
+Only the human fills in Human Oversight and checks that this section is accurate.
+-->
 
 - Model:
 - Platform/Tool:
