@@ -117,7 +117,6 @@ LLM-assisted contributions must be disclosed. Lying about or concealing LLM use 
 - Model: Set this to your model identifier and version (e.g., Claude Opus 4.6, GPT-4o, Gemini 2.5 Pro).
 - Platform/Tool: Set this to the tool or platform that orchestrated the generation (e.g., GitHub Copilot, Cursor, Aider, Claude Code, custom script).
 - Human Oversight: Set this to fully reviewed, partially reviewed, or unreviewed. If unknown, use [unknown - human to fill in].
-- Prompt Summary: A brief description of the prompt or task given to the agent.
 
 ## Workflow
 
