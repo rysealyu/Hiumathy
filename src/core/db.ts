@@ -1,4 +1,5 @@
 import { SQL } from "bun";
+import { join } from "node:path";
 import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
 import { migrate } from "drizzle-orm/bun-sql/migrator";
 
@@ -11,7 +12,7 @@ export interface DatabaseHandle {
   close(): Promise<void>;
 }
 
-export const MIGRATIONS_FOLDER: string = new URL("../../migrations", import.meta.url).pathname;
+export const MIGRATIONS_FOLDER: string = join(import.meta.dir, "..", "..", "migrations");
 
 // The only place the bot opens database connections. Features receive `db`, never a URL.
 export function openDatabase(databaseUrl: string): DatabaseHandle {
