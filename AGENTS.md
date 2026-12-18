@@ -107,6 +107,7 @@ Every PR uses [.github/pull_request_template.md](.github/pull_request_template.m
 
 - An agent may push a branch and open the PR **as a draft** when the user asks. Never mark it ready for review.
 - The human author ticks the **Author confirmation** boxes (understood and tested the change, personally reviewed the complete diff after the latest change) and then marks the PR ready. Agent review does not count. An agent never ticks these boxes or treats them as ticked.
+- "What changed" is a plain explanation of what was done and why: no fluff, 150 words or fewer. Count the words before opening or editing a PR.
 - Remind the user to fill in the AI Disclosure section.
 
 LLM-assisted contributions must be disclosed. Lying about or concealing LLM use is a Code of Conduct violation. The disclosure must describe the extent and purpose of LLM involvement, including whether the LLM originated an idea or helped implement or review it. The agent must not draft or rewrite the disclosure; the user must author it. Do NOT add Co-Authored-By trailers to commits.
@@ -122,7 +123,7 @@ LLM-assisted contributions must be disclosed. Lying about or concealing LLM use 
 
 - One issue per PR. Branch from `main`, name it `<issue-number>-<short-name>` (e.g. `19-register`).
 - Check the issue's "Depends on" line first. Don't build on work that doesn't exist yet.
-- PR description: fill in the template (what changed, how it was tested, `Closes #<n>`, checklist, AI disclosure).
+- PR description: fill in the template (what changed in 150 words or fewer, how it was tested, `Closes #<n>`, checklist, AI disclosure).
 - CI (`bun test`, `bun run typecheck`, `bun run lint`) must pass before merging. Merging to `main` deploys to the live server.
 - If you find a gap or contradiction in an issue, comment on the issue instead of guessing.
 
