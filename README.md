@@ -13,7 +13,7 @@ Discord bot for UTA SASE, built with TypeScript, Bun, and `discord.js`.
    ```bash
    bun install
    ```
-2. Copy `.env.example` to `.env` and fill in the Hiumathy bot token and Discord IDs. Never commit `.env`, and never use the old CollectionDataPeter analyzer bot token.
+2. Copy `.env.example` to `.env`. Set `POSTGRES_PASSWORD` to a password of your own, and fill in the Hiumathy bot token and Discord IDs. Never commit `.env`, and never use the old CollectionDataPeter analyzer bot token.
 3. Start Postgres and apply migrations:
    ```bash
    docker compose up -d --wait
