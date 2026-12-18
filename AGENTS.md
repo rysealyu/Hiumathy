@@ -22,6 +22,10 @@ bun test               # run tests
 bun run typecheck      # type-check with tsc --noEmit
 bun run lint           # check lint and formatting with Biome
 bun run format         # format files with Biome
+docker compose up -d --wait  # start local Postgres and wait until it is ready
+bun run db:generate    # create a SQL migration after editing src/core/schema.ts
+bun run db:migrate     # apply migrations to DATABASE_URL
+bun run db:check       # check migrations for conflicts
 ```
 
 ## Layout

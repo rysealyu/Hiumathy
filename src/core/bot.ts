@@ -1,6 +1,7 @@
 import { Events } from "discord.js";
 
 import type { BotConfig, ModuleName } from "./config.ts";
+import type { DatabaseHandle } from "./db.ts";
 import { createLogger, type LogWriter } from "./logger.ts";
 import type { BotModule } from "./module.ts";
 
@@ -22,6 +23,7 @@ export interface StartBotOptions<TClient extends DiscordClientLike> {
   readonly config: BotConfig;
   readonly modules: readonly BotModule<TClient>[];
   readonly client: TClient;
+  readonly database: DatabaseHandle;
   readonly logWriter?: LogWriter;
   readonly signals?: ProcessSignals;
 }
@@ -36,7 +38,7 @@ const SHUTDOWN_SIGNALS: readonly ShutdownSignal[] = ["SIGINT", "SIGTERM"];
 export async function registerEnabledModules<TClient extends DiscordClientLike>(
   options: StartBotOptions<TClient>,
 ): Promise<ModuleName[]> {
-  const { config, modules, client, logWriter } = options;
+  const { config, modules, client, database, logWriter } = options;
   const logger = createLogger("bot", logWriter);
 
   const modulesByName = new Map<ModuleName, BotModule<TClient>>();
@@ -56,6 +58,7 @@ export async function registerEnabledModules<TClient extends DiscordClientLike>(
     await mod.register({
       client,
       config,
+      db: database.db,
       logger: createLogger(name, logWriter),
     });
     loadedModules.push(name);
@@ -68,16 +71,8 @@ export async function registerEnabledModules<TClient extends DiscordClientLike>(
 export async function startBot<TClient extends DiscordClientLike>(
   options: StartBotOptions<TClient>,
 ): Promise<BotHandle> {
-  const { config, client, logWriter, signals } = options;
+  const { config, client, database, logWriter, signals } = options;
   const logger = createLogger("bot", logWriter);
-  const loadedModules = await registerEnabledModules(options);
-
-  client.once(Events.ClientReady, () => {
-    logger.info("Bot is online", {
-      user: client.user?.tag ?? "unknown",
-      modules: loadedModules,
-    });
-  });
 
   let stopPromise: Promise<void> | undefined;
   const signalListeners: Array<[ShutdownSignal, () => void]> = [];
@@ -95,10 +90,27 @@ export async function startBot<TClient extends DiscordClientLike>(
       }
       logger.info("Shutting down bot", { reason });
       await client.destroy();
+      // After Discord, so no new interaction starts a query on a closed pool.
+      await database.close();
       logger.info("Bot shut down cleanly");
     })();
     return stopPromise;
   };
+
+  let loadedModules: ModuleName[];
+  try {
+    loadedModules = await registerEnabledModules(options);
+  } catch (err) {
+    await shutdown("module-registration-failed");
+    throw err;
+  }
+
+  client.once(Events.ClientReady, () => {
+    logger.info("Bot is online", {
+      user: client.user?.tag ?? "unknown",
+      modules: loadedModules,
+    });
+  });
 
   if (signals) {
     for (const signal of SHUTDOWN_SIGNALS) {
