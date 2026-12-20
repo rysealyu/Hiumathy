@@ -2,19 +2,19 @@ import { describe, expect, test } from "bun:test";
 import {
   ActionRowBuilder,
   ButtonStyle,
-  MessageFlags,
   type InteractionReplyOptions,
+  MessageFlags,
   type MessageReplyOptions,
 } from "discord.js";
 
 import {
-  APPROVAL_BUTTON_PREFIX,
-  CHANNEL_SELECT_PREFIX,
-  handleApprovalButton,
-  handleAnnouncementChannelSelect,
-  replyWithApprovalButton,
   type AnnouncementChannelSelectInteraction,
+  APPROVAL_BUTTON_PREFIX,
   type ApprovalButtonInteraction,
+  CHANNEL_SELECT_PREFIX,
+  handleAnnouncementChannelSelect,
+  handleApprovalButton,
+  replyWithApprovalButton,
   type ScreeningMessage,
 } from "../src/announcements/approval.ts";
 
@@ -132,9 +132,7 @@ describe("announcement approval prototype", () => {
       }),
     };
 
-    await expect(
-      handleAnnouncementChannelSelect(interaction, OFFICER_ROLE_ID),
-    ).resolves.toBe(true);
+    await expect(handleAnnouncementChannelSelect(interaction, OFFICER_ROLE_ID)).resolves.toBe(true);
 
     expect(replyOptions?.content).toContain("<#100000000000000050>");
     expect(replyOptions?.content).toContain("No announcement was posted");
@@ -154,9 +152,7 @@ describe("announcement approval prototype", () => {
       }),
     };
 
-    await expect(
-      handleAnnouncementChannelSelect(interaction, OFFICER_ROLE_ID),
-    ).resolves.toBe(true);
+    await expect(handleAnnouncementChannelSelect(interaction, OFFICER_ROLE_ID)).resolves.toBe(true);
 
     expect(replyOptions?.content).toContain("do not have permission");
     expect(replyOptions?.content).not.toContain("No announcement was posted");
@@ -183,11 +179,10 @@ describe("announcement approval prototype", () => {
       reply,
     };
 
-    await expect(
-      handleApprovalButton(button, OFFICER_ROLE_ID, "100000000000000050"),
-    ).resolves.toBe(false);
+    await expect(handleApprovalButton(button, OFFICER_ROLE_ID, "100000000000000050")).resolves.toBe(
+      false,
+    );
     await expect(handleAnnouncementChannelSelect(select, OFFICER_ROLE_ID)).resolves.toBe(false);
     expect(replyCount).toBe(0);
   });
-
 });

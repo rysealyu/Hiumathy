@@ -1,9 +1,11 @@
 import { Events } from "discord.js";
 
 import type { BotModule } from "../core/module.ts";
+
 import {
   handleAnnouncementChannelSelect,
   handleApprovalButton,
+  handleConfirmAnnouncement,
   replyWithApprovalButton,
 } from "./approval.ts";
 
@@ -32,30 +34,34 @@ export const announcementsModule: BotModule = {
     });
 
     client.on(Events.InteractionCreate, (interaction) => {
-      if (interaction.isButton()) {
-        void handleApprovalButton(
-          interaction as Parameters<typeof handleApprovalButton>[0],
-          config.roles.officers,
-          config.channels.announcements,
-        ).catch((error: unknown) => {
-          logger.error("Failed to handle announcement approval button", {
-            error: error instanceof Error ? error.message : String(error),
-          });
+      const officersRoleId = config.roles.officers;
+
+      const onError = (label: string) => (error: unknown) => {
+        logger.error(label, {
+          error: error instanceof Error ? error.message : String(error),
         });
+      };
+
+      if (interaction.isButton()) {
+        void (async () => {
+          const btn = interaction as Parameters<typeof handleApprovalButton>[0];
+
+          if (await handleApprovalButton(btn, officersRoleId, config.channels.announcements)) {
+            return;
+          }
+          await handleConfirmAnnouncement(
+            interaction as Parameters<typeof handleConfirmAnnouncement>[0],
+            officersRoleId,
+          );
+        })().catch(onError("Failed to handle announcement button"));
         return;
       }
 
       if (interaction.isChannelSelectMenu()) {
         void handleAnnouncementChannelSelect(
           interaction as Parameters<typeof handleAnnouncementChannelSelect>[0],
-          config.roles.officers,
-        ).catch(
-          (error: unknown) => {
-            logger.error("Failed to handle announcement channel selection", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          },
-        );
+          officersRoleId,
+        ).catch(onError("Failed to handle announcement channel selection"));
       }
     });
 

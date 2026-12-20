@@ -183,14 +183,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const membersRoleId = readSnowflake(env, "MEMBERS_ROLE_ID", issues);
   const actionLogChannelId = readSnowflake(env, "ACTION_LOG_CHANNEL_ID", issues);
   const announcementsChannelId = readSnowflake(env, "ANNOUNCEMENTS_CHANNEL_ID", issues);
-  const announcementScreeningChannelId = readSnowflake(env, "ANNOUNCEMENT_SCREENING_CHANNEL_ID", issues);
-  if (
-    announcementScreeningChannelId &&
-    !SNOWFLAKE_PATTERN.test(announcementScreeningChannelId)
-  ) {
-    issues.push(
-      "ANNOUNCEMENT_SCREENING_CHANNEL_ID must be a numeric Discord ID (17-20 digits)",
-    );
+  const announcementScreeningChannelId = readSnowflake(
+    env,
+    "ANNOUNCEMENT_SCREENING_CHANNEL_ID",
+    issues,
+  );
+  if (announcementScreeningChannelId && !SNOWFLAKE_PATTERN.test(announcementScreeningChannelId)) {
+    issues.push("ANNOUNCEMENT_SCREENING_CHANNEL_ID must be a numeric Discord ID (17-20 digits)");
   }
 
   const rawHouseRoles = readRequired(env, "HOUSE_ROLE_IDS", issues);
