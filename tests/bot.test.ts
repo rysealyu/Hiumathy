@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { Events } from "discord.js";
+import { drizzle } from "drizzle-orm/bun-sql";
 
 import { type DiscordClientLike, registerEnabledModules, startBot } from "../src/core/bot.ts";
 import { loadConfig } from "../src/core/config.ts";
+import type { Database, DatabaseHandle } from "../src/core/db.ts";
 import type { BotModule } from "../src/core/module.ts";
+import * as schema from "../src/core/schema.ts";
 
 class FakeDiscordClient extends EventEmitter implements DiscordClientLike {
   user: { tag: string } | null = null;
@@ -24,6 +27,18 @@ class FakeDiscordClient extends EventEmitter implements DiscordClientLike {
 
   async destroy(): Promise<void> {
     this.destroyCount += 1;
+  }
+}
+
+// A Drizzle database that never connects, plus a record of what happened to it.
+class FakeDatabase implements DatabaseHandle {
+  readonly db: Database = drizzle.mock({ schema });
+  closeCount = 0;
+  constructor(private readonly events: string[] = []) {}
+
+  async close(): Promise<void> {
+    this.closeCount += 1;
+    this.events.push("database closed");
   }
 }
 
@@ -72,6 +87,7 @@ describe("registerEnabledModules", () => {
       config: makeConfig("points,ai"),
       modules,
       client,
+      database: new FakeDatabase(),
       logWriter: () => {},
     });
 
@@ -88,6 +104,7 @@ describe("registerEnabledModules", () => {
         config: makeConfig("ai"),
         modules: [aiStub, aiStub],
         client,
+        database: new FakeDatabase(),
         logWriter: () => {},
       }),
     ).rejects.toThrow("Duplicate module registration: ai");
@@ -97,6 +114,7 @@ describe("registerEnabledModules", () => {
         config: makeConfig("ai,points"),
         modules: [aiStub],
         client,
+        database: new FakeDatabase(),
         logWriter: () => {},
       }),
     ).rejects.toThrow('Enabled module "points" is not provided');
@@ -112,6 +130,7 @@ describe("startBot", () => {
       config: makeConfig("ai"),
       modules: [{ name: "ai", register: () => {} }],
       client,
+      database: new FakeDatabase(),
       logWriter: (_level, line) => logs.push(line),
     });
 
@@ -135,6 +154,7 @@ describe("startBot", () => {
       config: makeConfig("ai"),
       modules: [{ name: "ai", register: () => {} }],
       client,
+      database: new FakeDatabase(),
       logWriter: () => {},
       signals,
     });
@@ -160,6 +180,7 @@ describe("startBot", () => {
         config: makeConfig("ai"),
         modules: [{ name: "ai", register: () => {} }],
         client,
+        database: new FakeDatabase(),
         logWriter: () => {},
         signals,
       }),
@@ -168,5 +189,89 @@ describe("startBot", () => {
     expect(client.destroyCount).toBe(1);
     expect(signals.listenerCount("SIGINT")).toBe(0);
     expect(signals.listenerCount("SIGTERM")).toBe(0);
+  });
+
+  test("gives every module the shared database", async () => {
+    const database = new FakeDatabase();
+    const received: Database[] = [];
+
+    await startBot({
+      config: makeConfig("ai,points"),
+      modules: [
+        { name: "ai", register: ({ db }) => void received.push(db) },
+        { name: "points", register: ({ db }) => void received.push(db) },
+      ],
+      client: new FakeDiscordClient(),
+      database,
+      logWriter: () => {},
+    });
+
+    expect(received).toEqual([database.db, database.db]);
+  });
+
+  test("closes the database once, after the Discord client, on stop", async () => {
+    const events: string[] = [];
+    const client = new FakeDiscordClient();
+    client.destroy = async () => void events.push("client destroyed");
+    const database = new FakeDatabase(events);
+
+    const handle = await startBot({
+      config: makeConfig("ai"),
+      modules: [{ name: "ai", register: () => {} }],
+      client,
+      database,
+      logWriter: () => {},
+    });
+    await handle.stop();
+    await handle.stop();
+
+    expect(events).toEqual(["client destroyed", "database closed"]);
+  });
+
+  test("closes the database if login fails", async () => {
+    const client = new FakeDiscordClient();
+    client.failLoginWith = new Error("invalid token");
+    const database = new FakeDatabase();
+
+    await expect(
+      startBot({
+        config: makeConfig("ai"),
+        modules: [{ name: "ai", register: () => {} }],
+        client,
+        database,
+        logWriter: () => {},
+      }),
+    ).rejects.toThrow("invalid token");
+
+    expect(database.closeCount).toBe(1);
+  });
+
+  test("closes the database and destroys the client if a module fails to register", async () => {
+    const client = new FakeDiscordClient();
+    const database = new FakeDatabase();
+    const signals = new EventEmitter();
+
+    await expect(
+      startBot({
+        config: makeConfig("ai"),
+        modules: [
+          {
+            name: "ai",
+            register: () => {
+              throw new Error("ai failed to start");
+            },
+          },
+        ],
+        client,
+        database,
+        logWriter: () => {},
+        signals,
+      }),
+    ).rejects.toThrow("ai failed to start");
+
+    expect(database.closeCount).toBe(1);
+    expect(client.destroyCount).toBe(1);
+    expect(client.loginToken).toBeUndefined();
+    expect(signals.listenerCount("SIGINT")).toBe(0);
   });
 });

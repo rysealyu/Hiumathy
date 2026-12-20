@@ -1,0 +1,24 @@
+# Local development only: PostgreSQL for the bot and tests. Production has its own setup (#16).
+# Reads POSTGRES_PASSWORD and POSTGRES_PORT from .env (see .env.example).
+services:
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: postgres
+      # No default: each developer picks their own in .env, so there is no shared password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_DB: hiumathy
+    ports:
+      # Only this machine can connect. Without 127.0.0.1 Docker listens on every network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18+ keeps data in a versioned subfolder under this mount.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres-data:

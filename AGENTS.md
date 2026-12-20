@@ -22,6 +22,10 @@ bun test               # run tests
 bun run typecheck      # type-check with tsc --noEmit
 bun run lint           # check lint and formatting with Biome
 bun run format         # format files with Biome
+docker compose up -d --wait  # start local Postgres and wait until it is ready
+bun run db:generate    # create a SQL migration after editing src/core/schema.ts
+bun run db:migrate     # apply migrations to DATABASE_URL
+bun run db:check       # check migrations for conflicts
 ```
 
 ## Layout
@@ -101,35 +105,33 @@ Adding a test module is allowed when it exercises existing callable behavior wit
 - Tests run without Discord or network access: fake the Discord objects, the AI client and the email sender at their boundary.
 - Database tests run against real Postgres (the CI service container), never SQLite.
 
-## Before pushing
+## Pull requests
 
-After committing and before pushing, once ask the user to confirm understanding and testing of the change and personal review of the complete diff after the latest change. Agent review does not count. Remind the user to disclose LLM use in the PR description. Do not infer omitted confirmations; PAUSE for any missing confirmation before pushing.
+Every PR uses [.github/pull_request_template.md](.github/pull_request_template.md). Review happens on the PR, where contributors read it.
 
-LLM-assisted contributions must be disclosed. Lying about or concealing LLM use is a Code of Conduct violation. The disclosure must describe the extent and purpose of LLM involvement, including whether the LLM originated an idea or helped implement or review it. The agent must not draft or rewrite the disclosure; the user must author it. Do NOT add Co-Authored-By trailers to commits.
+- An agent may push a branch and open the PR **as a draft** when the user asks. Never mark it ready for review.
+- The human author ticks the **Author confirmation** boxes (understood and tested the change, personally reviewed the complete diff after the latest change) and then marks the PR ready. Agent review does not count. An agent never ticks these boxes or treats them as ticked.
+- "What changed" is a plain explanation of what was done and why: no fluff, 150 words or fewer. Count the words before opening or editing a PR.
+- An agent that opens or edits a PR fills in the whole template, including the AI Disclosure:
+  - **Model**: the exact model name and version, read from the agent's own environment or system prompt (e.g. Claude Opus 5.5). Never guess. If the agent cannot find it, write `[unknown - human to fill in]`.
+  - **Platform/Tool**: the agent harness and where it runs (e.g. Claude Code in the VS Code extension, Cursor, GitHub Copilot).
+  - **What the LLM did**: one plain sentence in place of the template's comment, saying whether it came up with the idea, wrote the code, or reviewed it.
+  - **Human Oversight**: the agent leaves it blank. Only the human knows how much they reviewed.
+- The human checks that the disclosure is accurate before marking the PR ready.
+
+LLM-assisted contributions must be disclosed. Lying about or concealing LLM use is a Code of Conduct violation. The disclosure must describe the extent and purpose of LLM involvement, including whether the LLM originated an idea or helped implement or review it. An agent fills in only the facts it can check about itself, as listed above. The human owns Human Oversight and the final accuracy of the disclosure. Do NOT add Co-Authored-By trailers to commits.
 
 ### Required Fields
 
-- Model: Set this to your model identifier and version (e.g., Claude Opus 4.6, GPT-4o, Gemini 2.5 Pro).
+- Model: Set this to your model identifier and version (e.g., Claude Opus 5.5, GPT-4o, Gemini 2.5 Pro). Agents read it from their own environment.
 - Platform/Tool: Set this to the tool or platform that orchestrated the generation (e.g., GitHub Copilot, Cursor, Aider, Claude Code, custom script).
-- Human Oversight: Set this to fully reviewed, partially reviewed, or unreviewed. If unknown, use [unknown - human to fill in].
-- Prompt Summary: A brief description of the prompt or task given to the agent.
-
-### PR Description Template
-Add the following block at the bottom of PR descriptions:
-```
----
-**AI Disclosure**
-- Model: [model name and version]
-- Platform/Tool: [tool or platform name]
-- Human Oversight: [fully reviewed | partially reviewed | unreviewed]
-- Prompt Summary: [brief description of the task]
-```
+- Human Oversight: Set this to fully reviewed, partially reviewed, or unreviewed. Only the human sets this field.
 
 ## Workflow
 
 - One issue per PR. Branch from `main`, name it `<issue-number>-<short-name>` (e.g. `19-register`).
 - Check the issue's "Depends on" line first. Don't build on work that doesn't exist yet.
-- PR description: what changed, how it was tested, and `Closes #<n>`.
+- PR description: fill in the template (what changed in 150 words or fewer, how it was tested, `Closes #<n>`, checklist, AI disclosure).
 - CI (`bun test`, `bun run typecheck`, `bun run lint`) must pass before merging. Merging to `main` deploys to the live server.
 - If you find a gap or contradiction in an issue, comment on the issue instead of guessing.
 

@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { drizzle } from "drizzle-orm/bun-sql";
 
 import { createDiscordClient } from "../src/core/client.ts";
 import { ALL_MODULES, loadConfig } from "../src/core/config.ts";
 import { createLogger } from "../src/core/logger.ts";
+import * as schema from "../src/core/schema.ts";
 
 import { aiModule } from "../src/ai/index.ts";
 import { announcementsModule } from "../src/announcements/index.ts";
@@ -35,6 +37,7 @@ describe("feature module stubs", () => {
         await mod.register({
           client,
           config,
+          db: drizzle.mock({ schema }),
           logger: createLogger(mod.name, (_level, line) => logs.push(line)),
         });
       }

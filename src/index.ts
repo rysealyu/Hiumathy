@@ -1,6 +1,7 @@
 import { startBot } from "./core/bot.ts";
 import { createDiscordClient } from "./core/client.ts";
 import { ConfigError, loadConfig } from "./core/config.ts";
+import { openDatabase } from "./core/db.ts";
 import { createLogger } from "./core/logger.ts";
 import type { BotModule } from "./core/module.ts";
 
@@ -21,10 +22,13 @@ export const FEATURE_MODULES: readonly BotModule[] = [
 async function main(): Promise<void> {
   const config = loadConfig(process.env);
   const client = createDiscordClient();
+  // startBot closes the database on shutdown and on any startup failure.
+  const database = openDatabase(config.databaseUrl);
   await startBot({
     config,
     modules: FEATURE_MODULES,
     client,
+    database,
     signals: process,
   });
 }
