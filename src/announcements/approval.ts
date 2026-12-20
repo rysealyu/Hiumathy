@@ -4,12 +4,15 @@ import {
   ButtonStyle,
   ChannelSelectMenuBuilder,
   ChannelType,
+  EmbedBuilder,
   type InteractionReplyOptions,
   MessageFlags,
   type MessageReplyOptions,
 } from "discord.js";
 
 import { isOfficer } from "../core/permissions.ts";
+
+import { SUBMIT_DRAFT_COMMAND_NAME } from "./command.ts";
 
 // #region Constants
 
@@ -40,17 +43,33 @@ interface InteractionMember {
 export interface ScreeningMessage {
   readonly id: string;
   readonly channelId: string;
-  readonly author: { readonly bot: boolean };
+  readonly author: { readonly id: string; readonly bot: boolean };
   reply(options: MessageReplyOptions): Promise<unknown>;
+}
+
+export interface EditMessageOptions {
+  content?: string | null;
+  embeds?: EmbedBuilder[];
+  components?: [];
+  allowedMentions?: { parse: [] };
 }
 
 export interface FetchedMessage {
   readonly content: string;
+  readonly author: { readonly id: string };
   readonly attachments: {
     readonly size: number;
     values(): IterableIterator<{ readonly url: string }>;
   };
-  edit(options: MessageReplyOptions): Promise<unknown>;
+  edit(options: EditMessageOptions): Promise<unknown>;
+}
+
+export interface SubmitDraftInteraction {
+  readonly commandName: string;
+  readonly guildId: string | null;
+  readonly member: InteractionMember | null;
+  readonly targetMessage: ScreeningMessage;
+  reply(options: InteractionReplyOptions): Promise<unknown>;
 }
 
 export interface TextSendableChannel {
@@ -85,6 +104,16 @@ export interface AnnouncementChannelSelectInteraction extends GuildAnnouncementI
   readonly values: readonly string[];
 }
 
+type DraftStatus =
+  | { state: "pending"; draftId: string; authorId: string }
+  | {
+      state: "published";
+      draftId: string;
+      authorId: string;
+      approverId: string;
+      targetChannelId: string;
+    };
+
 // #endregion
 
 // #region Helpers
@@ -93,7 +122,7 @@ function isDiscordId(value: string | undefined): value is string {
   return value !== undefined && DISCORD_ID_PATTERN.test(value);
 }
 
-function getActorRoleIds({ member }: GuildAnnouncementInteraction): string[] {
+function getActorRoleIds({ member }: Pick<GuildAnnouncementInteraction, "member">): string[] {
   if (!member) return [];
 
   const { roles } = member;
@@ -107,17 +136,12 @@ function parseIds(customId: string, prefix: string, count: number): string[] | u
 }
 
 function replyEphemeral(
-  interaction: GuildAnnouncementInteraction,
+  interaction: Pick<GuildAnnouncementInteraction, "reply">,
   options: Omit<InteractionReplyOptions, "flags">,
 ): Promise<unknown> {
   return interaction.reply({ ...options, flags: MessageFlags.Ephemeral });
 }
 
-/**
- * Shared guard for every announcement interaction.
- * Returns the draft message ID if the actor may proceed. Otherwise it has
- * already replied to the user and returns undefined.
- */
 async function authorizeOfficer(
   interaction: GuildAnnouncementInteraction,
   prefix: string,
@@ -143,10 +167,43 @@ async function authorizeOfficer(
 
 // #region Component builders
 
+/**
+ * One embed builder for every draft status, so the pending and published
+ * states stay visually consistent. Add a branch here for new states
+ * (e.g. "rejected", "failed").
+ */
+function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
+  const embed = new EmbedBuilder()
+    .setFooter({ text: `Draft ID: ${status.draftId}` })
+    .setTimestamp();
+
+  if (status.state === "pending") {
+    return embed
+      .setColor(0xf1c40f) // Amber = pending review
+      .setTitle("⏳ Announcement Draft Pending Review")
+      .setDescription(
+        "Review the message above. Approving will let you choose a destination channel to publish it.",
+      )
+      .addFields(
+        { name: "Submitted By", value: `<@${status.authorId}>`, inline: true },
+        { name: "Status", value: "Pending Review", inline: true },
+      );
+  }
+
+  return embed
+    .setColor(0x2ecc71) // Green = published
+    .setTitle("✅ Announcement Published")
+    .addFields(
+      { name: "Submitted By", value: `<@${status.authorId}>`, inline: true },
+      { name: "Approved By", value: `<@${status.approverId}>`, inline: true },
+      { name: "Posted To", value: `<#${status.targetChannelId}>`, inline: true },
+    );
+}
+
 function buildApprovalRow(draftMessageId: string): ActionRowBuilder<ButtonBuilder> {
   const button = new ButtonBuilder()
     .setCustomId(`${APPROVAL_BUTTON_PREFIX}${draftMessageId}`)
-    .setLabel("Approve & Post")
+    .setLabel("Approve")
     .setStyle(ButtonStyle.Primary);
 
   return new ActionRowBuilder<ButtonBuilder>().addComponents(button);
@@ -183,11 +240,29 @@ function buildConfirmationRow(
 
   return new ActionRowBuilder<ButtonBuilder>().addComponents(confirmButton, cancelButton);
 }
+
 // #endregion
 
 // #region Handlers
 // Each returns true if the interaction was ours (and replied to),
 // false if it should fall through to other handlers.
+
+export async function postApprovalPrompt(message: ScreeningMessage): Promise<void> {
+  await message.reply({
+    embeds: [
+      buildStatusEmbed({
+        state: "pending",
+        draftId: message.id,
+        authorId: message.author.id,
+      }),
+    ],
+    components: [buildApprovalRow(message.id)],
+    allowedMentions: {
+      repliedUser: false, // don't ping the submitter via the reply
+      parse: [], // the <@user> mention in the embed must not notify anyone
+    },
+  });
+}
 
 export async function replyWithApprovalButton(
   message: ScreeningMessage,
@@ -197,11 +272,7 @@ export async function replyWithApprovalButton(
     return false;
   }
 
-  await message.reply({
-    content: "Prototype only: approval and posting are not implemented yet.",
-    components: [buildApprovalRow(message.id)],
-    allowedMentions: { repliedUser: false }, // don't ping the submitter
-  });
+  await postApprovalPrompt(message);
   return true;
 }
 
@@ -216,25 +287,23 @@ export async function handleApprovalButton(
   if (!ids) return true;
 
   const [draftMessageId] = ids;
-
   if (!draftMessageId) {
-    await replyEphemeral(interaction, {
-      content: "Draft message ID is missing. Please try again.",
-    });
-    return false;
+    await replyEphemeral(interaction, { content: MESSAGES.invalidInteraction });
+    return true;
   }
 
+  // Only valid at this step: the Approve button sits on the bot's public reply.
+  // Later steps are ephemeral, so the ID has to ride along in the custom IDs.
   const botReplyId = interaction.message?.id;
-
   if (!botReplyId) {
     await replyEphemeral(interaction, {
       content: "Could not find the original bot message. Please try again.",
     });
-    return false;
+    return true;
   }
 
   await replyEphemeral(interaction, {
-    content: "Select a channel for this draft. Posting is not enabled yet.",
+    content: "Select a channel to publish this draft to.",
     components: [buildChannelSelectRow(draftMessageId, botReplyId)],
   });
   return true;
@@ -250,12 +319,9 @@ export async function handleAnnouncementChannelSelect(
   if (!ids) return true;
 
   const [draftMessageId, botReplyId] = ids;
-
   if (draftMessageId === undefined || botReplyId === undefined) {
-    await replyEphemeral(interaction, {
-      content: "Draft message ID or bot reply ID is missing. Please try again.",
-    });
-    return false;
+    await replyEphemeral(interaction, { content: MESSAGES.invalidInteraction });
+    return true;
   }
 
   const selectedChannelId = interaction.values.length === 1 ? interaction.values[0] : undefined;
@@ -332,8 +398,17 @@ export async function handleConfirmAnnouncement(
     try {
       const botReply = await interaction.channel.messages.fetch(botReplyId);
       await botReply.edit({
-        content: `✅ Approved by <@${interaction.user.id}> • Posted to <#${targetChannelId}>`,
-        components: [],
+        content: null, // clear any old text; the embed carries the status now
+        embeds: [
+          buildStatusEmbed({
+            state: "published",
+            draftId: draftMessageId,
+            authorId: draftMessage.author.id, // taken from the draft itself
+            approverId: interaction.user.id,
+            targetChannelId,
+          }),
+        ],
+        components: [], // removes the Approve button, preventing duplicate posts
         allowedMentions: { parse: [] },
       });
     } catch (editError) {
@@ -353,6 +428,27 @@ export async function handleConfirmAnnouncement(
     });
   }
 
+  return true;
+}
+
+export async function handleSubmitDraftCommand(
+  interaction: SubmitDraftInteraction,
+  officerRoleId: string,
+): Promise<boolean> {
+  if (interaction.commandName !== SUBMIT_DRAFT_COMMAND_NAME) return false;
+
+  if (!interaction.guildId || !isOfficer(getActorRoleIds(interaction), officerRoleId)) {
+    await replyEphemeral(interaction, { content: MESSAGES.notOfficer });
+    return true;
+  }
+
+  if (interaction.targetMessage.author.bot) {
+    await replyEphemeral(interaction, { content: "Bot messages can't be used as drafts." });
+    return true;
+  }
+
+  await postApprovalPrompt(interaction.targetMessage);
+  await replyEphemeral(interaction, { content: "Approval prompt posted under that message." });
   return true;
 }
 
