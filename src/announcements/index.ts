@@ -6,8 +6,10 @@ import {
   handleAnnouncementChannelSelect,
   handleApprovalButton,
   handleConfirmAnnouncement,
+  handleSubmitDraftCommand,
   replyWithApprovalButton,
 } from "./approval.ts";
+import { registerAnnouncementCommands } from "./command.ts";
 
 const MIN_DRAFT_LENGTH: number = 200; // Minimum length of a draft message to trigger approval button
 
@@ -42,6 +44,14 @@ export const announcementsModule: BotModule = {
         });
       };
 
+      if (interaction.isContextMenuCommand()) {
+        void handleSubmitDraftCommand(
+          interaction as Parameters<typeof handleSubmitDraftCommand>[0],
+          officersRoleId,
+        ).catch(onError("Failed to handle submit-draft command"));
+        return;
+      }
+
       if (interaction.isButton()) {
         void (async () => {
           const btn = interaction as Parameters<typeof handleApprovalButton>[0];
@@ -63,6 +73,20 @@ export const announcementsModule: BotModule = {
           officersRoleId,
         ).catch(onError("Failed to handle announcement channel selection"));
       }
+    });
+
+    client.once(Events.ClientReady, (readyClient) => {
+      const guildId = readyClient.guilds.cache.first()?.id;
+      if (!guildId) {
+        logger.error("Failed to register announcement commands: bot is not in a guild");
+        return;
+      }
+
+      registerAnnouncementCommands(readyClient, guildId).catch((error: unknown) => {
+        logger.error("Failed to register announcement commands", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     });
 
     logger.info("Announcements module registered");
