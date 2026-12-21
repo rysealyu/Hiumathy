@@ -32,13 +32,14 @@ export const announcementsModule: BotModule = {
         void replyWithApprovalButton(message, screeningChannelId, db).catch((error: unknown) => {
           logger.error("Failed to reply to announcement draft", {
             error: error instanceof Error ? error.message : String(error),
-            cause: error instanceof Error ? String(error.cause) : undefined,
           });
         });
       }
     });
 
     client.on(Events.MessageUpdate, (_oldMessage, newMessage) => {
+      if (newMessage.channelId !== screeningChannelId) return;
+
       void (async () => {
         const draft = newMessage.partial ? await newMessage.fetch() : newMessage;
         await handleDraftEdited(draft, screeningChannelId, db);
@@ -70,7 +71,7 @@ export const announcementsModule: BotModule = {
           if (await handleApprovalButton(interaction, officersRoleId, db)) {
             return;
           }
-          await handleConfirmAnnouncement(interaction, officersRoleId, db, (details) =>
+          await handleConfirmAnnouncement(interaction, officersRoleId, db, logger, (details) =>
             logPublishedAnnouncement(client, config.channels, details),
           );
         })().catch(onError("Failed to handle announcement button"));

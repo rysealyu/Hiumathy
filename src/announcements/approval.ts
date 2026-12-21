@@ -15,6 +15,7 @@ import {
 import { and, eq } from "drizzle-orm";
 
 import type { Database } from "../core/db.ts";
+import type { Logger } from "../core/logger.ts";
 import { isOfficer } from "../core/permissions.ts";
 import { draftedAnnouncements, loggedAnnouncements } from "../core/schema.ts";
 
@@ -378,6 +379,7 @@ export async function handleConfirmAnnouncement(
   interaction: ButtonInteraction,
   officerRoleId: string,
   db: Database,
+  logger: Logger,
   onPublished?: (details: PublishedDetails) => Promise<unknown>,
 ): Promise<boolean> {
   if (interaction.customId.startsWith(CANCEL_BUTTON_PREFIX)) {
@@ -509,13 +511,17 @@ export async function handleConfirmAnnouncement(
     ]);
     for (const result of followUps) {
       if (result.status === "rejected") {
-        console.error("Published, but a follow-up step failed:", result.reason);
+        logger.error("Published, but a follow-up step failed", {
+          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+        });
       }
     }
 
     await finish(`Announcement successfully published to <#${targetChannelId}>!`);
   } catch (error) {
-    console.error("Failed to publish announcement:", error);
+    logger.error("Failed to publish announcement", {
+      error: error instanceof Error ? error.message : String(error),
+    });
     await finish(
       posted
         ? "Posted, but saving the status failed. Don't retry; check the database."
