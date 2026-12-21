@@ -23,6 +23,12 @@ export const CANCEL_BUTTON_PREFIX = "announcement:cancel:";
 
 const DISCORD_ID_PATTERN = /^\d{17,20}$/;
 
+const PUBLISHED_TITLE = "✅ Announcement Published";
+const draftFooter = (draftId: string): string => `Draft ID: ${draftId}`;
+
+// Draft IDs being published right now (assumes a single bot instance).
+const publishing = new Set<string>();
+
 const MESSAGES = {
   invalidInteraction: "This announcement action is invalid or has expired.",
   notOfficer: "You do not have permission to approve announcements.",
@@ -61,6 +67,10 @@ export interface FetchedMessage {
     readonly size: number;
     values(): IterableIterator<{ readonly url: string }>;
   };
+  readonly embeds: readonly {
+    readonly title?: string | null;
+    readonly footer?: { readonly text: string } | null;
+  }[];
   edit(options: EditMessageOptions): Promise<unknown>;
 }
 
@@ -74,7 +84,12 @@ export interface SubmitDraftInteraction {
 
 export interface TextSendableChannel {
   isTextBased(): boolean;
-  send(options: { content?: string; files?: readonly string[] }): Promise<unknown>;
+  send(options: {
+    content?: string;
+    files?: readonly string[];
+    nonce?: string;
+    enforceNonce?: boolean;
+  }): Promise<unknown>;
 }
 
 interface GuildAnnouncementInteraction {
@@ -85,7 +100,10 @@ interface GuildAnnouncementInteraction {
   readonly message: { readonly id: string } | null;
   readonly channel: {
     readonly messages: {
-      fetch(messageId: string): Promise<FetchedMessage>;
+      fetch(message: string | { message: string; force: boolean }): Promise<FetchedMessage>;
+      fetch(query: { limit: number; after?: string }): Promise<{
+        values(): IterableIterator<FetchedMessage>;
+      }>;
     };
   } | null;
   readonly client: {
@@ -95,6 +113,9 @@ interface GuildAnnouncementInteraction {
   };
   reply(options: InteractionReplyOptions): Promise<unknown>;
   update(options: Omit<InteractionReplyOptions, "flags">): Promise<unknown>;
+  deleteReply(): Promise<unknown>;
+  deferUpdate(): Promise<unknown>;
+  editReply(options: { content: string; components: [] }): Promise<unknown>;
 }
 
 export type ApprovalButtonInteraction = GuildAnnouncementInteraction;
@@ -163,6 +184,15 @@ async function authorizeOfficer(
   return ids;
 }
 
+function isPublishedPrompt(message: FetchedMessage, draftId: string, botId: string): boolean {
+  return (
+    message.author.id === botId &&
+    message.embeds.some(
+      (embed) => embed.title === PUBLISHED_TITLE && embed.footer?.text === draftFooter(draftId),
+    )
+  );
+}
+
 // #endregion
 
 // #region Component builders
@@ -174,7 +204,7 @@ async function authorizeOfficer(
  */
 function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
   const embed = new EmbedBuilder()
-    .setFooter({ text: `Draft ID: ${status.draftId}` })
+    .setFooter({ text: draftFooter(status.draftId) })
     .setTimestamp();
 
   if (status.state === "pending") {
@@ -192,7 +222,7 @@ function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
 
   return embed
     .setColor(0x2ecc71) // Green = published
-    .setTitle("✅ Announcement Published")
+    .setTitle(PUBLISHED_TITLE)
     .addFields(
       { name: "Submitted By", value: `<@${status.authorId}>`, inline: true },
       { name: "Approved By", value: `<@${status.approverId}>`, inline: true },
@@ -370,33 +400,57 @@ export async function handleConfirmAnnouncement(
     return true;
   }
 
+  if (publishing.has(draftMessageId)) {
+    await interaction.update({
+      content: "Another officer is already publishing this draft.",
+      components: [],
+    });
+    return true;
+  }
+  publishing.add(draftMessageId); // must happen before any await
+
+  const { messages } = interaction.channel;
+  const finish = (content: string) => interaction.editReply({ content, components: [] });
+
   try {
-    const draftMessage = await interaction.channel.messages.fetch(draftMessageId);
+    await interaction.deferUpdate(); // answers Discord within 3 seconds
+
+    const botReply = await messages.fetch({ message: botReplyId, force: true });
+    const nearDraft = await messages.fetch({ after: draftMessageId, limit: 100 });
+    const latest = await messages.fetch({ limit: 100 });
+
+    const alreadyPublished = [botReply, ...nearDraft.values(), ...latest.values()].some((m) =>
+      isPublishedPrompt(m, draftMessageId, botReply.author.id),
+    );
+    if (alreadyPublished) {
+      await finish("This draft has already been published.");
+      return true;
+    }
+
+    const draftMessage = await messages.fetch(draftMessageId);
     const targetChannel = await interaction.client.channels.fetch(targetChannelId);
 
     if (!targetChannel?.isTextBased()) {
-      await interaction.update({ content: MESSAGES.invalidChannel, components: [] });
+      await finish(MESSAGES.invalidChannel);
       return true;
     }
 
     const attachmentUrls = [...draftMessage.attachments.values()].map((att) => att.url);
 
     if (!draftMessage.content && attachmentUrls.length === 0) {
-      await interaction.update({
-        content: "The draft message has no content to post.",
-        components: [],
-      });
+      await finish("The draft message has no content to post.");
       return true;
     }
 
     await targetChannel.send({
       content: draftMessage.content || undefined,
       files: attachmentUrls,
+      nonce: draftMessageId,
+      enforceNonce: true,
     });
 
     // Inner try/catch: a failed edit must not look like a failed post.
     try {
-      const botReply = await interaction.channel.messages.fetch(botReplyId);
       await botReply.edit({
         content: null, // clear any old text; the embed carries the status now
         embeds: [
@@ -408,24 +462,21 @@ export async function handleConfirmAnnouncement(
             targetChannelId,
           }),
         ],
-        components: [], // removes the Approve button, preventing duplicate posts
+        components: [], // removes the Approve button
         allowedMentions: { parse: [] },
       });
     } catch (editError) {
       console.error("Failed to update the screening reply:", editError);
     }
 
-    await interaction.update({
-      content: `Announcement successfully published to <#${targetChannelId}>!`,
-      components: [],
-    });
+    await finish(`Announcement successfully published to <#${targetChannelId}>!`);
   } catch (error) {
     console.error("Failed to publish announcement:", error);
-    await interaction.update({
-      content:
-        "Failed to fetch the draft or send the announcement. Check bot permissions or verify the draft still exists.",
-      components: [],
-    });
+    await finish(
+      "Failed to publish. Check bot permissions, the draft, and the target channel before retrying.",
+    );
+  } finally {
+    publishing.delete(draftMessageId);
   }
 
   return true;
