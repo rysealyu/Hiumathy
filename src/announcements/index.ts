@@ -1,7 +1,9 @@
 import { Events } from "discord.js";
+import { eq } from "drizzle-orm";
 
 import { logPublishedAnnouncement } from "../core/action_logger.ts";
 import type { BotModule } from "../core/module.ts";
+import { draftedAnnouncements } from "../core/schema.ts";
 
 import {
   handleAnnouncementChannelSelect,
@@ -17,7 +19,12 @@ const MIN_DRAFT_LENGTH: number = 200;
 
 export const announcementsModule: BotModule = {
   name: "announcements",
-  register({ client, config, logger, db }) {
+  register: async ({ client, config, logger, db }) => {
+    await db
+      .update(draftedAnnouncements)
+      .set({ status: "pending" })
+      .where(eq(draftedAnnouncements.status, "publishing"));
+
     const screeningChannelId = config.channels.announcementScreening;
 
     client.on(Events.MessageCreate, (message) => {

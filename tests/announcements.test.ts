@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { SQL } from "bun";
-import type { ButtonInteraction, MessageContextMenuCommandInteraction } from "discord.js";
+import { EventEmitter } from "node:events";
+import type { ButtonInteraction, Client, MessageContextMenuCommandInteraction } from "discord.js";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sql";
 
+import { loadConfig } from "../src/core/config.ts";
 import { type DatabaseHandle, openDatabase, runMigrations } from "../src/core/db.ts";
 import { createLogger } from "../src/core/logger.ts";
 import * as schema from "../src/core/schema.ts";
@@ -15,6 +17,7 @@ import {
   prepareAnnouncement,
 } from "../src/announcements/approval.ts";
 import { SUBMIT_DRAFT_COMMAND_NAME } from "../src/announcements/command.ts";
+import { announcementsModule } from "../src/announcements/index.ts";
 
 const OFFICER_ROLE = "100000000000000001";
 const MEMBER_ROLE = "100000000000000002";
@@ -196,6 +199,34 @@ describe.skipIf(!adminUrl)("approvals (real Postgres)", () => {
     expect(replies.filter((r) => r?.includes("successfully"))).toHaveLength(1);
     expect(replies.filter((r) => r?.includes("already published"))).toHaveLength(1);
     expect((await row())?.status).toBe("published");
+  });
+
+  test("resets drafts left publishing during module registration", async () => {
+    const { draftId, row } = await setup();
+    await handle.db
+      .update(schema.draftedAnnouncements)
+      .set({ status: "publishing" })
+      .where(eq(schema.draftedAnnouncements.draftMessageId, draftId));
+
+    await announcementsModule.register({
+      client: new EventEmitter() as unknown as Client,
+      config: loadConfig({
+        HIUMATHY_TOKEN: "fake-token",
+        DATABASE_URL: "postgres://postgres:postgres@localhost:5432/hiumathy",
+        LLM_BASE_URL: "https://api.example.com/v1",
+        LLM_MODEL: "test-model",
+        OFFICERS_ROLE_ID: OFFICER_ROLE,
+        MEMBERS_ROLE_ID: MEMBER_ROLE,
+        ACTION_LOG_CHANNEL_ID: "100000000000000003",
+        ANNOUNCEMENTS_CHANNEL_ID: "100000000000000004",
+        ANNOUNCEMENT_SCREENING_CHANNEL_ID: "100000000000000005",
+        HOUSE_ROLE_IDS: "pokemon:100000000000000010",
+      }),
+      db: handle.db,
+      logger,
+    });
+
+    expect((await row())?.status).toBe("pending");
   });
 
   test("a later second approval changes nothing", async () => {

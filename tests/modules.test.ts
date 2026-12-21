@@ -29,6 +29,18 @@ function makeConfig() {
   });
 }
 
+function mockModuleRegistrationDatabase() {
+  const db = drizzle.mock({ schema });
+  return new Proxy(db, {
+    get(target, property, receiver) {
+      if (property === "update") {
+        return () => ({ set: () => ({ where: async () => [] }) });
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 describe("feature module stubs", () => {
   test("cover all configured module names and register cleanly", async () => {
     const modules = [aiModule, registryModule, pointsModule, announcementsModule, meetingsModule];
@@ -43,7 +55,7 @@ describe("feature module stubs", () => {
         await mod.register({
           client,
           config,
-          db: drizzle.mock({ schema }),
+          db: mockModuleRegistrationDatabase(),
           logger: createLogger(mod.name, (_level, line) => logs.push(line)),
         });
       }
@@ -71,7 +83,7 @@ describe("feature module stubs", () => {
     await announcementsModule.register({
       client,
       config: makeConfig(),
-      db: drizzle.mock({ schema }),
+      db: mockModuleRegistrationDatabase(),
       logger: createLogger("announcements-test", () => {}),
     });
 
