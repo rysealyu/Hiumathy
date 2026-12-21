@@ -29,6 +29,9 @@ const draftFooter = (draftId: string): string => `Draft ID: ${draftId}`;
 // Draft IDs being published right now (assumes a single bot instance).
 const publishing = new Set<string>();
 
+// Role names (lowercase) that "@-name" tags are never allowed to ping.
+const BLOCKED_ROLE_TAGS = new Set(["@everyone", "admin", "officers"]);
+
 const MESSAGES = {
   invalidInteraction: "This announcement action is invalid or has expired.",
   notOfficer: "You do not have permission to approve announcements.",
@@ -84,11 +87,19 @@ export interface EditedDraft {
   readonly client: { readonly user: { readonly id: string } };
 }
 
+interface GuildRole {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface FetchedMessage {
   readonly content: string;
+  readonly guild: {
+    readonly roles: { readonly cache: { values(): IterableIterator<GuildRole> } };
+  } | null;
   readonly createdTimestamp: number;
   readonly editedTimestamp: number | null;
-  readonly author: { readonly id: string };
+  readonly author: { readonly id: string; readonly username: string };
   readonly attachments: {
     readonly size: number;
     values(): IterableIterator<{ readonly url: string }>;
@@ -112,7 +123,7 @@ export interface TextSendableChannel {
     files?: readonly string[];
     nonce?: string;
     enforceNonce?: boolean;
-    allowedMentions?: { parse: "roles"[] };
+    allowedMentions?: { parse: []; roles?: string[] };
   }): Promise<{ readonly id: string }>;
   readonly messages: { fetch(messageId: string): Promise<Pick<FetchedMessage, "edit">> };
 }
@@ -243,6 +254,38 @@ async function findPrompts(
 
 const isPublished = (message: FetchedMessage): boolean =>
   message.embeds.some((embed) => embed.title === PUBLISHED_TITLE);
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Removes mentions of this bot and turns "@-role name" into a real role mention. */
+export function prepareAnnouncement(
+  text: string,
+  bot: { readonly id: string; readonly username: string },
+  guildRoles: Iterable<GuildRole>,
+): { content: string; roles: string[] } {
+  // Longest first, so "@-core team" wins over "@-core".
+  const allRoles = [...guildRoles].sort((a, b) => b.name.length - a.name.length);
+  const botName = bot.username.toLowerCase();
+
+  // The bot can appear as a user ID, its own role's ID, or plain "@name" text.
+  const botForms = [
+    `<@!?${bot.id}>`,
+    ...allRoles.filter((r) => r.name.toLowerCase() === botName).map((r) => `<@&${r.id}>`),
+    `@${escapeRegExp(bot.username)}(?![\\w-])`,
+  ];
+  let content = text.replace(new RegExp(`(?:${botForms.join("|")})[ \\t]*`, "gi"), "");
+
+  const roles = new Set<string>();
+  for (const { id, name } of allRoles) {
+    if (BLOCKED_ROLE_TAGS.has(name.toLowerCase())) continue;
+    content = content.replace(new RegExp(`@-${escapeRegExp(name)}(?![\\w-])`, "gi"), () => {
+      roles.add(id);
+      return `<@&${id}>`;
+    });
+  }
+
+  return { content: content.trim(), roles: [...roles] };
+}
 
 // #endregion
 
@@ -524,6 +567,12 @@ export async function handleConfirmAnnouncement(
       return true;
     }
 
+    const { content, roles } = prepareAnnouncement(
+      draftMessage.content,
+      botReply.author,
+      draftMessage.guild?.roles.cache.values() ?? [],
+    );
+
     const targetChannel = await interaction.client.channels.fetch(targetChannelId);
 
     if (!targetChannel?.isTextBased()) {
@@ -533,7 +582,7 @@ export async function handleConfirmAnnouncement(
 
     const attachmentUrls = [...draftMessage.attachments.values()].map((att) => att.url);
 
-    if (!draftMessage.content && attachmentUrls.length === 0) {
+    if (!content && attachmentUrls.length === 0) {
       await finish("The draft message has no content to post.");
       return true;
     }
@@ -542,18 +591,18 @@ export async function handleConfirmAnnouncement(
     if (announcementId) {
       const announcement = await targetChannel.messages.fetch(announcementId);
       await announcement.edit({
-        content: draftMessage.content,
+        content,
         attachments: [], // drop the old files
         files: attachmentUrls,
         allowedMentions: { parse: [] },
       });
     } else {
       const sent = await targetChannel.send({
-        content: draftMessage.content || undefined,
+        content: content || undefined,
         files: attachmentUrls,
         nonce: draftMessageId,
         enforceNonce: true,
-        allowedMentions: { parse: ["roles"] },
+        allowedMentions: { parse: [], roles }, // only "@-" tags can ping
       });
       announcementId = sent.id;
     }
