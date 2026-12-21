@@ -13,7 +13,7 @@ import {
 } from "./approval.ts";
 import { registerAnnouncementCommands } from "./command.ts";
 
-const MIN_DRAFT_LENGTH: number = 200; // Minimum length of a draft message to trigger approval button
+const MIN_DRAFT_LENGTH: number = 200;
 
 export const announcementsModule: BotModule = {
   name: "announcements",

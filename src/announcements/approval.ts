@@ -26,10 +26,10 @@ const DISCORD_ID_PATTERN = /^\d{17,20}$/;
 const PUBLISHED_TITLE = "✅ Announcement Published";
 const draftFooter = (draftId: string): string => `Draft ID: ${draftId}`;
 
-// Draft IDs being published right now (assumes a single bot instance).
+// Prevent parallel approvals of a draft within this process.
 const publishing = new Set<string>();
 
-// Role names (lowercase) that "@-name" tags are never allowed to ping.
+// Block pings to broad or privileged roles.
 const BLOCKED_ROLE_TAGS = new Set(["@everyone", "admin", "officers"]);
 
 const MESSAGES = {
@@ -41,12 +41,9 @@ const MESSAGES = {
 // #endregion
 
 // #region Types
-// Structural types, so handlers can be unit-tested without real discord.js objects.
 
 interface InteractionMember {
-  readonly roles:
-    | readonly string[] // raw API member
-    | { readonly cache: { keys(): IterableIterator<string> } }; // GuildMember
+  readonly roles: readonly string[] | { readonly cache: { keys(): IterableIterator<string> } };
 }
 
 export interface ScreeningMessage {
@@ -230,13 +227,11 @@ async function authorizeOfficer<N extends keyof IdTuples>(
   return ids;
 }
 
-/** The link to the live announcement, stored in the status embed. */
 function getAnnouncementUrl(embeds: readonly PromptEmbed[]): string | undefined {
   const field = embeds.flatMap((e) => e.fields ?? []).find((f) => f.name === "Announcement");
   return field?.value.match(/https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+/)?.[0];
 }
 
-/** This bot's status replies for a draft, within the searched range. */
 async function findPrompts(
   messages: MessageFetcher,
   draftId: string,
@@ -257,17 +252,16 @@ const isPublished = (message: FetchedMessage): boolean =>
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Removes mentions of this bot and turns "@-role name" into a real role mention. */
 export function prepareAnnouncement(
   text: string,
   bot: { readonly id: string; readonly username: string },
   guildRoles: Iterable<GuildRole>,
 ): { content: string; roles: string[] } {
-  // Longest first, so "@-core team" wins over "@-core".
+  // Match longer role names before shorter overlapping names.
   const allRoles = [...guildRoles].sort((a, b) => b.name.length - a.name.length);
   const botName = bot.username.toLowerCase();
 
-  // The bot can appear as a user ID, its own role's ID, or plain "@name" text.
+  // Remove every mention form of the bot before resolving role pings.
   const botForms = [
     `<@!?${bot.id}>`,
     ...allRoles.filter((r) => r.name.toLowerCase() === botName).map((r) => `<@&${r.id}>`),
@@ -291,15 +285,8 @@ export function prepareAnnouncement(
 
 // #region Component builders
 
-/**
- * One embed builder for every draft status, so the pending and published
- * states stay visually consistent. Add a branch here for new states
- * (e.g. "rejected", "failed").
- */
 function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
-  const embed = new EmbedBuilder()
-    .setFooter({ text: draftFooter(status.draftId) })
-    .setTimestamp();
+  const embed = new EmbedBuilder().setFooter({ text: draftFooter(status.draftId) }).setTimestamp();
 
   if (status.announcementUrl) {
     embed.addFields({
@@ -310,7 +297,7 @@ function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
 
   if (status.state === "pending") {
     return embed
-      .setColor(0xf1c40f) // Amber = pending review
+      .setColor(0xf1c40f)
       .setTitle("⏳ Announcement Draft Pending Review")
       .setDescription(
         "Review the message above. Approving will let you choose a destination channel to publish it.",
@@ -322,7 +309,7 @@ function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
   }
 
   return embed
-    .setColor(0x2ecc71) // Green = published
+    .setColor(0x2ecc71)
     .setTitle(PUBLISHED_TITLE)
     .addFields(
       { name: "Submitted By", value: `<@${status.authorId}>`, inline: true },
@@ -375,8 +362,8 @@ function buildConfirmationRow(
 // #endregion
 
 // #region Handlers
-// Each returns true if the interaction was ours (and replied to),
-// false if it should fall through to other handlers.
+
+// Return false only when another handler should process the interaction.
 
 export async function postApprovalPrompt(message: ScreeningMessage): Promise<void> {
   await message.reply({
@@ -388,9 +375,10 @@ export async function postApprovalPrompt(message: ScreeningMessage): Promise<voi
       }),
     ],
     components: [buildApprovalRow(message.id)],
+    // Keep status replies from notifying anyone.
     allowedMentions: {
-      repliedUser: false, // don't ping the submitter via the reply
-      parse: [], // the <@user> mention in the embed must not notify anyone
+      repliedUser: false,
+      parse: [],
     },
   });
 }
@@ -407,7 +395,6 @@ export async function replyWithApprovalButton(
   return true;
 }
 
-/** Puts a published draft back into review after its author edits it. */
 export async function handleDraftEdited(
   draft: EditedDraft,
   screeningChannelId: string,
@@ -418,11 +405,11 @@ export async function handleDraftEdited(
   }
 
   const prompts = await findPrompts(draft.channel.messages, draft.id, draft.client.user.id);
-  // Skip updates that aren't newer than the publish, such as link previews loading.
+  // Reopen only when the draft edit is newer than its published status.
   const outdated = new Map(
     prompts
       .filter((p) => isPublished(p) && editedTimestamp > (p.editedTimestamp ?? p.createdTimestamp))
-      .map((p) => [p.createdTimestamp, p]), // the two searches can overlap
+      .map((p) => [p.createdTimestamp, p]), // Remove overlap between the two searches.
   );
 
   for (const prompt of outdated.values()) {
@@ -453,8 +440,7 @@ export async function handleApprovalButton(
 
   const [draftMessageId] = ids;
 
-  // Only valid at this step: the Approve button sits on the bot's public reply.
-  // Later steps are ephemeral, so the ID has to ride along in the custom IDs.
+  // Carry this public reply's ID through the ephemeral confirmation steps.
   const botReplyId = interaction.message?.id;
   if (!botReplyId) {
     await replyEphemeral(interaction, {
@@ -538,13 +524,15 @@ export async function handleConfirmAnnouncement(
     });
     return true;
   }
-  publishing.add(draftMessageId); // must happen before any await
+  // Reserve the draft before awaiting to block concurrent approvals.
+  publishing.add(draftMessageId);
 
   const { messages } = interaction.channel;
   const finish = (content: string) => interaction.editReply({ content, components: [] });
 
   try {
-    await interaction.deferUpdate(); // answers Discord within 3 seconds
+    // Acknowledge before Discord's interaction timeout.
+    await interaction.deferUpdate();
 
     const botReply = await messages.fetch({ message: botReplyId, force: true });
     const prompts = [
@@ -556,7 +544,7 @@ export async function handleConfirmAnnouncement(
       return true;
     }
 
-    // Set if this draft was published before, so we edit instead of posting again.
+    // Reuse a previous post rather than creating a duplicate.
     const existingUrl = prompts.map((p) => getAnnouncementUrl(p.embeds)).find(Boolean);
     const [existingChannelId, existingMessageId] = existingUrl?.split("/").slice(-2) ?? [];
     const targetChannelId = existingChannelId ?? selectedChannelId;
@@ -592,7 +580,7 @@ export async function handleConfirmAnnouncement(
       const announcement = await targetChannel.messages.fetch(announcementId);
       await announcement.edit({
         content,
-        attachments: [], // drop the old files
+        attachments: [],
         files: attachmentUrls,
         allowedMentions: { parse: [] },
       });
@@ -602,27 +590,27 @@ export async function handleConfirmAnnouncement(
         files: attachmentUrls,
         nonce: draftMessageId,
         enforceNonce: true,
-        allowedMentions: { parse: [], roles }, // only "@-" tags can ping
+        allowedMentions: { parse: [], roles },
       });
       announcementId = sent.id;
     }
     const messageUrl = `https://discord.com/channels/${interaction.guildId}/${targetChannelId}/${announcementId}`;
 
-    // Inner try/catch: a failed edit must not look like a failed post.
+    // A status-edit failure must not make a successful post appear to fail.
     try {
       await botReply.edit({
-        content: null, // clear any old text; the embed carries the status now
+        content: null,
         embeds: [
           buildStatusEmbed({
             state: "published",
             draftId: draftMessageId,
-            authorId: draftMessage.author.id, // taken from the draft itself
+            authorId: draftMessage.author.id,
             approverId: interaction.user.id,
             targetChannelId,
             announcementUrl: messageUrl,
           }),
         ],
-        components: [], // removes the Approve button
+        components: [],
         allowedMentions: { parse: [] },
       });
     } catch (editError) {

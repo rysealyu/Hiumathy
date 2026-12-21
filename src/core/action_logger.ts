@@ -1,27 +1,28 @@
 import {
-  Client,
+  type Client,
   EmbedBuilder,
+  type Message,
   type MessageCreateOptions,
-  MessagePayload,
-  Message,
+  type MessagePayload,
 } from "discord.js";
-import type { BotConfig } from './config';
+
+import type { BotConfig } from "./config";
 
 type ActionLoggerChannels = Pick<BotConfig["channels"], "actionLog">;
 
 export async function logAction(
-    client: Client,
-    channels: ActionLoggerChannels,
-    payload: string | MessagePayload | MessageCreateOptions
+  client: Client,
+  channels: ActionLoggerChannels,
+  payload: string | MessagePayload | MessageCreateOptions,
 ): Promise<Message> {
-    const expectedChannelId = channels.actionLog;
-    const channel = await client.channels.fetch(expectedChannelId);
+  const expectedChannelId = channels.actionLog;
+  const channel = await client.channels.fetch(expectedChannelId);
 
-    if (!channel || channel.id !== expectedChannelId || !channel.isSendable()) {
-        throw new Error("Configured action-log channel is unavailable or not text-based");
-    }
+  if (!channel || channel.id !== expectedChannelId || !channel.isSendable()) {
+    throw new Error("Configured action-log channel is unavailable or not text-based");
+  }
 
-    return channel.send(payload);
+  return channel.send(payload);
 }
 
 export function logPublishedAnnouncement(
