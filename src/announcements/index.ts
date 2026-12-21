@@ -1,6 +1,7 @@
 import { Events } from "discord.js";
 
 import type { BotModule } from "../core/module.ts";
+import { logPublishedAnnouncement } from "../core/action_logger.ts";
 
 import {
   handleAnnouncementChannelSelect,
@@ -56,12 +57,13 @@ export const announcementsModule: BotModule = {
         void (async () => {
           const btn = interaction as Parameters<typeof handleApprovalButton>[0];
 
-          if (await handleApprovalButton(btn, officersRoleId, config.channels.announcements)) {
+          if (await handleApprovalButton(btn, officersRoleId)) {
             return;
           }
           await handleConfirmAnnouncement(
             interaction as Parameters<typeof handleConfirmAnnouncement>[0],
             officersRoleId,
+            (details) => logPublishedAnnouncement(client, config.channels, details),
           );
         })().catch(onError("Failed to handle announcement button"));
         return;
