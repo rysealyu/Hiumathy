@@ -17,7 +17,7 @@ const MIN_DRAFT_LENGTH: number = 200;
 
 export const announcementsModule: BotModule = {
   name: "announcements",
-  register({ client, config, logger }) {
+  register({ client, config, logger, db }) {
     const screeningChannelId = config.channels.announcementScreening;
 
     client.on(Events.MessageCreate, (message) => {
@@ -29,9 +29,10 @@ export const announcementsModule: BotModule = {
       const hasRolePing = client.user && message.mentions.has(client.user);
 
       if (isLong || hasRolePing) {
-        void replyWithApprovalButton(message, screeningChannelId).catch((error: unknown) => {
+        void replyWithApprovalButton(message, screeningChannelId, db).catch((error: unknown) => {
           logger.error("Failed to reply to announcement draft", {
             error: error instanceof Error ? error.message : String(error),
+            cause: error instanceof Error ? String(error.cause) : undefined,
           });
         });
       }
@@ -40,7 +41,7 @@ export const announcementsModule: BotModule = {
     client.on(Events.MessageUpdate, (_oldMessage, newMessage) => {
       void (async () => {
         const draft = newMessage.partial ? await newMessage.fetch() : newMessage;
-        await handleDraftEdited(draft, screeningChannelId);
+        await handleDraftEdited(draft, screeningChannelId, db);
       })().catch((error: unknown) => {
         logger.error("Failed to handle draft edit", {
           error: error instanceof Error ? error.message : String(error),
@@ -58,7 +59,7 @@ export const announcementsModule: BotModule = {
       };
 
       if (interaction.isMessageContextMenuCommand()) {
-        void handleSubmitDraftCommand(interaction, officersRoleId).catch(
+        void handleSubmitDraftCommand(interaction, officersRoleId, db).catch(
           onError("Failed to handle submit-draft command"),
         );
         return;
@@ -66,10 +67,10 @@ export const announcementsModule: BotModule = {
 
       if (interaction.isButton()) {
         void (async () => {
-          if (await handleApprovalButton(interaction, officersRoleId)) {
+          if (await handleApprovalButton(interaction, officersRoleId, db)) {
             return;
           }
-          await handleConfirmAnnouncement(interaction, officersRoleId, (details) =>
+          await handleConfirmAnnouncement(interaction, officersRoleId, db, (details) =>
             logPublishedAnnouncement(client, config.channels, details),
           );
         })().catch(onError("Failed to handle announcement button"));
@@ -77,7 +78,7 @@ export const announcementsModule: BotModule = {
       }
 
       if (interaction.isChannelSelectMenu()) {
-        void handleAnnouncementChannelSelect(interaction, officersRoleId).catch(
+        void handleAnnouncementChannelSelect(interaction, officersRoleId, db).catch(
           onError("Failed to handle announcement channel selection"),
         );
       }

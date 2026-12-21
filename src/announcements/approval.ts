@@ -12,8 +12,11 @@ import {
   MessageFlags,
   type Role,
 } from "discord.js";
+import { and, eq } from "drizzle-orm";
 
+import type { Database } from "../core/db.ts";
 import { isOfficer } from "../core/permissions.ts";
+import { draftedAnnouncements, loggedAnnouncements } from "../core/schema.ts";
 
 import { SUBMIT_DRAFT_COMMAND_NAME } from "./command.ts";
 
@@ -28,9 +31,6 @@ const DISCORD_ID_PATTERN = /^\d{17,20}$/;
 
 const PUBLISHED_TITLE = "✅ Announcement Published";
 const draftFooter = (draftId: string): string => `Draft ID: ${draftId}`;
-
-// Prevent parallel approvals of a draft within this process.
-const publishing = new Set<string>();
 
 // Block pings to broad or privileged roles.
 const BLOCKED_ROLE_TAGS = new Set(["@everyone", "admin", "officers"]);
@@ -70,6 +70,7 @@ type DraftStatus =
 // #endregion
 
 // #region Helpers
+const byDraft = (draftId: string) => eq(draftedAnnouncements.draftMessageId, draftId);
 
 function isDiscordId(value: string | undefined): value is string {
   return value !== undefined && DISCORD_ID_PATTERN.test(value);
@@ -129,24 +130,6 @@ function getAnnouncementUrl(embeds: Message["embeds"]): string | undefined {
   const field = embeds.flatMap((e) => e.fields ?? []).find((f) => f.name === "Announcement");
   return field?.value.match(/https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+/)?.[0];
 }
-
-async function findPrompts(
-  messages: Message["channel"]["messages"],
-  draftId: string,
-  botId: string,
-): Promise<Message[]> {
-  const nearDraft = await messages.fetch({ after: draftId, limit: 100 });
-  const latest = await messages.fetch({ limit: 100 });
-
-  return [...nearDraft.values(), ...latest.values()].filter(
-    (message) =>
-      message.author.id === botId &&
-      message.embeds.some((embed) => embed.footer?.text === draftFooter(draftId)),
-  );
-}
-
-const isPublished = (message: Message): boolean =>
-  message.embeds.some((embed) => embed.title === PUBLISHED_TITLE);
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -263,73 +246,80 @@ function buildConfirmationRow(
 
 // Return false only when another handler should process the interaction.
 
-export async function postApprovalPrompt(message: Message): Promise<void> {
-  await message.reply({
+export async function postApprovalPrompt(message: Message, db: Database): Promise<boolean> {
+  await db
+    .insert(draftedAnnouncements)
+    .values({
+      draftMessageId: message.id,
+      authorId: message.author.id,
+      sourceChannelId: message.channelId,
+    })
+    .onConflictDoNothing();
+
+  const [row] = await db.select().from(draftedAnnouncements).where(byDraft(message.id));
+  if (row?.status !== "pending") return false;
+
+  const reply = await message.reply({
     embeds: [
-      buildStatusEmbed({
-        state: "pending",
-        draftId: message.id,
-        authorId: message.author.id,
-      }),
+      buildStatusEmbed({ state: "pending", draftId: message.id, authorId: message.author.id }),
     ],
     components: [buildApprovalRow(message.id)],
-    // Keep status replies from notifying anyone.
-    allowedMentions: {
-      repliedUser: false,
-      parse: [],
-    },
+    allowedMentions: { repliedUser: false, parse: [] },
   });
+
+  await db.update(draftedAnnouncements).set({ botMessageId: reply.id }).where(byDraft(message.id));
+  return true;
 }
 
 export async function replyWithApprovalButton(
   message: Message,
   screeningChannelId: string,
+  db: Database,
 ): Promise<boolean> {
   if (message.channelId !== screeningChannelId || message.author.bot) {
     return false;
   }
 
-  await postApprovalPrompt(message);
+  await postApprovalPrompt(message, db);
   return true;
 }
 
 export async function handleDraftEdited(
   draft: Message,
   screeningChannelId: string,
+  db: Database,
 ): Promise<boolean> {
   const { editedTimestamp } = draft;
   if (draft.channelId !== screeningChannelId || draft.author.bot || !editedTimestamp) {
     return false;
   }
 
-  const prompts = await findPrompts(draft.channel.messages, draft.id, draft.client.user.id);
-  // Reopen only when the draft edit is newer than its published status.
-  const outdated = new Map(
-    prompts
-      .filter((p) => isPublished(p) && editedTimestamp > (p.editedTimestamp ?? p.createdTimestamp))
-      .map((p) => [p.createdTimestamp, p]), // Remove overlap between the two searches.
-  );
+  const [row] = await db.select().from(draftedAnnouncements).where(byDraft(draft.id));
+  if (row?.status !== "published" || !row.botMessageId) return false;
 
-  for (const prompt of outdated.values()) {
-    await prompt.edit({
-      embeds: [
-        buildStatusEmbed({
-          state: "pending",
-          draftId: draft.id,
-          authorId: draft.author.id,
-          announcementUrl: getAnnouncementUrl(prompt.embeds),
-        }),
-      ],
-      components: [buildApprovalRow(draft.id)],
-      allowedMentions: { parse: [] },
-    });
-  }
-  return outdated.size > 0;
+  const prompt = await draft.channel.messages.fetch({ message: row.botMessageId, force: true });
+  if (editedTimestamp <= (prompt.editedTimestamp ?? prompt.createdTimestamp)) return false;
+
+  await db.update(draftedAnnouncements).set({ status: "pending" }).where(byDraft(draft.id));
+  await prompt.edit({
+    embeds: [
+      buildStatusEmbed({
+        state: "pending",
+        draftId: draft.id,
+        authorId: draft.author.id,
+        announcementUrl: getAnnouncementUrl(prompt.embeds),
+      }),
+    ],
+    components: [buildApprovalRow(draft.id)],
+    allowedMentions: { parse: [] },
+  });
+  return true;
 }
 
 export async function handleApprovalButton(
   interaction: ButtonInteraction,
   officerRoleId: string,
+  _db: Database,
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX)) return false;
 
@@ -361,6 +351,7 @@ export async function handleApprovalButton(
 export async function handleAnnouncementChannelSelect(
   interaction: ChannelSelectMenuInteraction,
   officerRoleId: string,
+  _db: Database,
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(CHANNEL_SELECT_PREFIX)) return false;
 
@@ -386,6 +377,7 @@ export async function handleAnnouncementChannelSelect(
 export async function handleConfirmAnnouncement(
   interaction: ButtonInteraction,
   officerRoleId: string,
+  db: Database,
   onPublished?: (details: PublishedDetails) => Promise<unknown>,
 ): Promise<boolean> {
   if (interaction.customId.startsWith(CANCEL_BUTTON_PREFIX)) {
@@ -409,39 +401,28 @@ export async function handleConfirmAnnouncement(
   const [draftMessageId, selectedChannelId, botReplyId] = ids;
   const reviewStartedAt = interaction.message.createdTimestamp;
 
-  if (publishing.has(draftMessageId)) {
-    await interaction.update({
-      content: "Another officer is already publishing this draft.",
-      components: [],
-    });
-    return true;
-  }
-  // Reserve the draft before awaiting to block concurrent approvals.
-  publishing.add(draftMessageId);
-
   const { messages } = interaction.channel;
   const finish = (content: string) => interaction.editReply({ content, components: [] });
+  await interaction.deferUpdate();
 
+  let claimed = false;
+  let posted = false;
   try {
-    // Acknowledge before Discord's interaction timeout.
-    await interaction.deferUpdate();
+    // Only one caller can move a draft from pending to publishing.
+    const [draft] = await db
+      .update(draftedAnnouncements)
+      .set({ status: "publishing" })
+      .where(and(byDraft(draftMessageId), eq(draftedAnnouncements.status, "pending")))
+      .returning();
 
-    const botReply = await messages.fetch({ message: botReplyId, force: true });
-    const prompts = [
-      botReply,
-      ...(await findPrompts(messages, draftMessageId, botReply.author.id)),
-    ];
-    if (prompts.some(isPublished)) {
-      await finish("This draft has already been published.");
+    if (!draft) {
+      await finish("This draft is already published or being published.");
       return true;
     }
+    claimed = true;
 
-    // Reuse a previous post rather than creating a duplicate.
-    const existingUrl = prompts.map((p) => getAnnouncementUrl(p.embeds)).find(Boolean);
-    const [existingChannelId, existingMessageId] = existingUrl?.split("/").slice(-2) ?? [];
-    const targetChannelId = existingChannelId ?? selectedChannelId;
-
-    const draftMessage = await messages.fetch(draftMessageId);
+    const botReply = await messages.fetch({ message: botReplyId, force: true });
+    const draftMessage = await messages.fetch({ message: draftMessageId, force: true });
     if ((draftMessage.editedTimestamp ?? 0) > reviewStartedAt) {
       await finish("The draft changed during review. Click Approve again.");
       return true;
@@ -449,84 +430,104 @@ export async function handleConfirmAnnouncement(
 
     const { content, roles } = prepareAnnouncement(
       draftMessage.content,
-      botReply.author,
+      interaction.client.user,
       draftMessage.guild?.roles.cache.values() ?? [],
     );
 
+    const targetChannelId = draft.targetChannelId ?? selectedChannelId;
     const targetChannel = await interaction.client.channels.fetch(targetChannelId);
-
     if (!targetChannel?.isSendable()) {
       await finish(MESSAGES.invalidChannel);
       return true;
     }
 
-    const attachmentUrls = [...draftMessage.attachments.values()].map((att) => att.url);
-
-    if (!content && attachmentUrls.length === 0) {
+    const files = [...draftMessage.attachments.values()].map((att) => att.url);
+    if (!content && files.length === 0) {
       await finish("The draft message has no content to post.");
       return true;
     }
 
     let announcement: Message;
-    if (existingMessageId) {
-      const previous = await targetChannel.messages.fetch(existingMessageId);
+    if (draft.announcementMessageId) {
+      const previous = await targetChannel.messages.fetch(draft.announcementMessageId);
       announcement = await previous.edit({
         content,
+        files,
         attachments: [],
-        files: attachmentUrls,
         allowedMentions: { parse: [] },
       });
     } else {
       announcement = await targetChannel.send({
         content,
-        files: attachmentUrls,
+        files,
         nonce: draftMessageId,
         enforceNonce: true,
         allowedMentions: { parse: [], roles },
       });
     }
-    const messageUrl = announcement.url;
+    posted = true; // From here on, never reset to pending.
 
-    // A status-edit failure must not make a successful post appear to fail.
-    try {
-      await botReply.edit({
-        content: null,
-        embeds: [
-          buildStatusEmbed({
-            state: "published",
-            draftId: draftMessageId,
-            authorId: draftMessage.author.id,
-            approverId: interaction.user.id,
-            targetChannelId,
-            announcementUrl: messageUrl,
-          }),
-        ],
-        components: [],
-        allowedMentions: { parse: [] },
-      });
-    } catch (editError) {
-      console.error("Failed to update the screening reply:", editError);
-    }
-
-    try {
-      await onPublished?.({
-        authorId: draftMessage.author.id,
-        approverId: interaction.user.id,
+    await db
+      .update(draftedAnnouncements)
+      .set({
+        status: "published",
+        announcementMessageId: announcement.id,
         targetChannelId,
-        messageUrl,
-      });
-    } catch (logError) {
-      console.error("Failed to log the announcement:", logError);
+        botMessageId: botReplyId,
+      })
+      .where(byDraft(draftMessageId));
+
+    // Each follow-up is separate, so one failing doesn't skip the others.
+    const followUps = await Promise.allSettled([
+      (async () =>
+        db
+          .insert(loggedAnnouncements)
+          .values({ draftId: draft.id, approverId: interaction.user.id }))(),
+      (async () =>
+        botReply.edit({
+          content: null,
+          embeds: [
+            buildStatusEmbed({
+              state: "published",
+              draftId: draftMessageId,
+              authorId: draft.authorId,
+              approverId: interaction.user.id,
+              targetChannelId,
+              announcementUrl: announcement.url,
+            }),
+          ],
+          components: [],
+          allowedMentions: { parse: [] },
+        }))(),
+      (async () =>
+        onPublished?.({
+          authorId: draft.authorId,
+          approverId: interaction.user.id,
+          targetChannelId,
+          messageUrl: announcement.url,
+        }))(),
+    ]);
+    for (const result of followUps) {
+      if (result.status === "rejected") {
+        console.error("Published, but a follow-up step failed:", result.reason);
+      }
     }
 
     await finish(`Announcement successfully published to <#${targetChannelId}>!`);
   } catch (error) {
     console.error("Failed to publish announcement:", error);
     await finish(
-      "Failed to publish. Check bot permissions, the draft, and the target channel before retrying.",
+      posted
+        ? "Posted, but saving the status failed. Don't retry; check the database."
+        : "Failed to publish. Check bot permissions, the draft, and the target channel.",
     );
   } finally {
-    publishing.delete(draftMessageId);
+    if (claimed && !posted) {
+      await db
+        .update(draftedAnnouncements)
+        .set({ status: "pending" })
+        .where(byDraft(draftMessageId));
+    }
   }
 
   return true;
@@ -535,6 +536,7 @@ export async function handleConfirmAnnouncement(
 export async function handleSubmitDraftCommand(
   interaction: MessageContextMenuCommandInteraction,
   officerRoleId: string,
+  db: Database,
 ): Promise<boolean> {
   if (interaction.commandName !== SUBMIT_DRAFT_COMMAND_NAME) return false;
 
@@ -548,8 +550,12 @@ export async function handleSubmitDraftCommand(
     return true;
   }
 
-  await postApprovalPrompt(interaction.targetMessage);
-  await replyEphemeral(interaction, { content: "Approval prompt posted under that message." });
+  const posted = await postApprovalPrompt(interaction.targetMessage, db);
+  await replyEphemeral(interaction, {
+    content: posted
+      ? "Approval prompt posted under that message."
+      : "That draft is already published or being published.",
+  });
   return true;
 }
 
