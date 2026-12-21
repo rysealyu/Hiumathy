@@ -40,10 +40,7 @@ export const announcementsModule: BotModule = {
     client.on(Events.MessageUpdate, (_oldMessage, newMessage) => {
       void (async () => {
         const draft = newMessage.partial ? await newMessage.fetch() : newMessage;
-        await handleDraftEdited(
-          draft as Parameters<typeof handleDraftEdited>[0],
-          screeningChannelId,
-        );
+        await handleDraftEdited(draft, screeningChannelId);
       })().catch((error: unknown) => {
         logger.error("Failed to handle draft edit", {
           error: error instanceof Error ? error.message : String(error),
@@ -60,35 +57,29 @@ export const announcementsModule: BotModule = {
         });
       };
 
-      if (interaction.isContextMenuCommand()) {
-        void handleSubmitDraftCommand(
-          interaction as Parameters<typeof handleSubmitDraftCommand>[0],
-          officersRoleId,
-        ).catch(onError("Failed to handle submit-draft command"));
+      if (interaction.isMessageContextMenuCommand()) {
+        void handleSubmitDraftCommand(interaction, officersRoleId).catch(
+          onError("Failed to handle submit-draft command"),
+        );
         return;
       }
 
       if (interaction.isButton()) {
         void (async () => {
-          const btn = interaction as Parameters<typeof handleApprovalButton>[0];
-
-          if (await handleApprovalButton(btn, officersRoleId)) {
+          if (await handleApprovalButton(interaction, officersRoleId)) {
             return;
           }
-          await handleConfirmAnnouncement(
-            interaction as Parameters<typeof handleConfirmAnnouncement>[0],
-            officersRoleId,
-            (details) => logPublishedAnnouncement(client, config.channels, details),
+          await handleConfirmAnnouncement(interaction, officersRoleId, (details) =>
+            logPublishedAnnouncement(client, config.channels, details),
           );
         })().catch(onError("Failed to handle announcement button"));
         return;
       }
 
       if (interaction.isChannelSelectMenu()) {
-        void handleAnnouncementChannelSelect(
-          interaction as Parameters<typeof handleAnnouncementChannelSelect>[0],
-          officersRoleId,
-        ).catch(onError("Failed to handle announcement channel selection"));
+        void handleAnnouncementChannelSelect(interaction, officersRoleId).catch(
+          onError("Failed to handle announcement channel selection"),
+        );
       }
     });
 
