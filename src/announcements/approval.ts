@@ -1,13 +1,16 @@
 import {
   ActionRowBuilder,
   ButtonBuilder,
+  type ButtonInteraction,
   ButtonStyle,
   ChannelSelectMenuBuilder,
+  type ChannelSelectMenuInteraction,
   ChannelType,
   EmbedBuilder,
-  type InteractionReplyOptions,
+  type Message,
+  type MessageContextMenuCommandInteraction,
   MessageFlags,
-  type MessageReplyOptions,
+  type Role,
 } from "discord.js";
 
 import { isOfficer } from "../core/permissions.ts";
@@ -42,124 +45,14 @@ const MESSAGES = {
 
 // #region Types
 
-interface InteractionMember {
-  readonly roles: readonly string[] | { readonly cache: { keys(): IterableIterator<string> } };
-}
-
-export interface ScreeningMessage {
-  readonly id: string;
-  readonly channelId: string;
-  readonly author: { readonly id: string; readonly bot: boolean };
-  reply(options: MessageReplyOptions): Promise<unknown>;
-}
-
-export interface EditMessageOptions {
-  content?: string | null;
-  embeds?: EmbedBuilder[];
-  components?: ActionRowBuilder<ButtonBuilder>[];
-  allowedMentions?: { parse: [] };
-  attachments?: [];
-  files?: readonly string[];
-}
-
-interface PromptEmbed {
-  readonly title?: string | null;
-  readonly footer?: { readonly text: string } | null;
-  readonly fields?: readonly { readonly name: string; readonly value: string }[];
-}
-
-interface MessageFetcher {
-  fetch(message: string | { message: string; force: boolean }): Promise<FetchedMessage>;
-  fetch(query: { limit: number; after?: string }): Promise<{
-    values(): IterableIterator<FetchedMessage>;
-  }>;
-}
-
-export interface EditedDraft {
-  readonly id: string;
-  readonly channelId: string;
-  readonly editedTimestamp: number | null;
-  readonly author: { readonly id: string; readonly bot: boolean };
-  readonly channel: { readonly messages: MessageFetcher };
-  readonly client: { readonly user: { readonly id: string } };
-}
-
-interface GuildRole {
-  readonly id: string;
-  readonly name: string;
-}
-
-export interface FetchedMessage {
-  readonly content: string;
-  readonly guild: {
-    readonly roles: { readonly cache: { values(): IterableIterator<GuildRole> } };
-  } | null;
-  readonly createdTimestamp: number;
-  readonly editedTimestamp: number | null;
-  readonly author: { readonly id: string; readonly username: string };
-  readonly attachments: {
-    readonly size: number;
-    values(): IterableIterator<{ readonly url: string }>;
-  };
-  readonly embeds: readonly PromptEmbed[];
-  edit(options: EditMessageOptions): Promise<unknown>;
-}
-
-export interface SubmitDraftInteraction {
-  readonly commandName: string;
-  readonly guildId: string | null;
-  readonly member: InteractionMember | null;
-  readonly targetMessage: ScreeningMessage;
-  reply(options: InteractionReplyOptions): Promise<unknown>;
-}
-
-export interface TextSendableChannel {
-  isTextBased(): boolean;
-  send(options: {
-    content?: string;
-    files?: readonly string[];
-    nonce?: string;
-    enforceNonce?: boolean;
-    allowedMentions?: { parse: []; roles?: string[] };
-  }): Promise<{ readonly id: string }>;
-  readonly messages: { fetch(messageId: string): Promise<Pick<FetchedMessage, "edit">> };
-}
-
-interface GuildAnnouncementInteraction {
-  readonly customId: string;
-  readonly guildId: string | null;
-  readonly user: { readonly id: string };
-  readonly member: InteractionMember | null;
-  readonly message: {
-    readonly id: string;
-    readonly createdTimestamp: number;
-    readonly embeds: readonly PromptEmbed[];
-  } | null;
-  readonly channel: { readonly messages: MessageFetcher } | null;
-  readonly client: {
-    readonly channels: {
-      fetch(channelId: string): Promise<TextSendableChannel | null>;
-    };
-  };
-  reply(options: InteractionReplyOptions): Promise<unknown>;
-  update(options: Omit<InteractionReplyOptions, "flags">): Promise<unknown>;
-  deferUpdate(): Promise<unknown>;
-  editReply(options: { content: string; components: [] }): Promise<unknown>;
-}
-
-export type ApprovalButtonInteraction = GuildAnnouncementInteraction;
-export type ConfirmationButtonInteraction = GuildAnnouncementInteraction;
-
-export interface AnnouncementChannelSelectInteraction extends GuildAnnouncementInteraction {
-  readonly values: readonly string[];
-}
-
 export interface PublishedDetails {
   authorId: string;
   approverId: string;
   targetChannelId: string;
   messageUrl: string;
 }
+
+type OfficerInteraction = ButtonInteraction | ChannelSelectMenuInteraction;
 
 type IdTuples = { 1: [string]; 2: [string, string]; 3: [string, string, string] };
 
@@ -182,11 +75,13 @@ function isDiscordId(value: string | undefined): value is string {
   return value !== undefined && DISCORD_ID_PATTERN.test(value);
 }
 
-function getActorRoleIds({ member }: Pick<GuildAnnouncementInteraction, "member">): string[] {
+function getActorRoleIds({
+  member,
+}: OfficerInteraction | MessageContextMenuCommandInteraction): string[] {
   if (!member) return [];
 
   const { roles } = member;
-  return "cache" in roles ? [...roles.cache.keys()] : [...roles];
+  return Array.isArray(roles) ? roles : [...roles.cache.keys()];
 }
 
 function parseIds<N extends keyof IdTuples>(
@@ -200,14 +95,17 @@ function parseIds<N extends keyof IdTuples>(
 }
 
 function replyEphemeral(
-  interaction: Pick<GuildAnnouncementInteraction, "reply">,
-  options: Omit<InteractionReplyOptions, "flags">,
+  interaction: OfficerInteraction | MessageContextMenuCommandInteraction,
+  options: {
+    content: string;
+    components?: ActionRowBuilder<ButtonBuilder | ChannelSelectMenuBuilder>[];
+  },
 ): Promise<unknown> {
   return interaction.reply({ ...options, flags: MessageFlags.Ephemeral });
 }
 
 async function authorizeOfficer<N extends keyof IdTuples>(
-  interaction: GuildAnnouncementInteraction,
+  interaction: OfficerInteraction,
   prefix: string,
   officerRoleId: string,
   idCount: N,
@@ -227,16 +125,16 @@ async function authorizeOfficer<N extends keyof IdTuples>(
   return ids;
 }
 
-function getAnnouncementUrl(embeds: readonly PromptEmbed[]): string | undefined {
+function getAnnouncementUrl(embeds: Message["embeds"]): string | undefined {
   const field = embeds.flatMap((e) => e.fields ?? []).find((f) => f.name === "Announcement");
   return field?.value.match(/https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+/)?.[0];
 }
 
 async function findPrompts(
-  messages: MessageFetcher,
+  messages: Message["channel"]["messages"],
   draftId: string,
   botId: string,
-): Promise<FetchedMessage[]> {
+): Promise<Message[]> {
   const nearDraft = await messages.fetch({ after: draftId, limit: 100 });
   const latest = await messages.fetch({ limit: 100 });
 
@@ -247,7 +145,7 @@ async function findPrompts(
   );
 }
 
-const isPublished = (message: FetchedMessage): boolean =>
+const isPublished = (message: Message): boolean =>
   message.embeds.some((embed) => embed.title === PUBLISHED_TITLE);
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -255,7 +153,7 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 export function prepareAnnouncement(
   text: string,
   bot: { readonly id: string; readonly username: string },
-  guildRoles: Iterable<GuildRole>,
+  guildRoles: Iterable<Pick<Role, "id" | "name">>,
 ): { content: string; roles: string[] } {
   // Match longer role names before shorter overlapping names.
   const allRoles = [...guildRoles].sort((a, b) => b.name.length - a.name.length);
@@ -365,7 +263,7 @@ function buildConfirmationRow(
 
 // Return false only when another handler should process the interaction.
 
-export async function postApprovalPrompt(message: ScreeningMessage): Promise<void> {
+export async function postApprovalPrompt(message: Message): Promise<void> {
   await message.reply({
     embeds: [
       buildStatusEmbed({
@@ -384,7 +282,7 @@ export async function postApprovalPrompt(message: ScreeningMessage): Promise<voi
 }
 
 export async function replyWithApprovalButton(
-  message: ScreeningMessage,
+  message: Message,
   screeningChannelId: string,
 ): Promise<boolean> {
   if (message.channelId !== screeningChannelId || message.author.bot) {
@@ -396,7 +294,7 @@ export async function replyWithApprovalButton(
 }
 
 export async function handleDraftEdited(
-  draft: EditedDraft,
+  draft: Message,
   screeningChannelId: string,
 ): Promise<boolean> {
   const { editedTimestamp } = draft;
@@ -430,7 +328,7 @@ export async function handleDraftEdited(
 }
 
 export async function handleApprovalButton(
-  interaction: ApprovalButtonInteraction,
+  interaction: ButtonInteraction,
   officerRoleId: string,
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX)) return false;
@@ -441,15 +339,9 @@ export async function handleApprovalButton(
   const [draftMessageId] = ids;
 
   // Carry this public reply's ID through the ephemeral confirmation steps.
-  const botReplyId = interaction.message?.id;
-  if (!botReplyId) {
-    await replyEphemeral(interaction, {
-      content: "Could not find the original bot message. Please try again.",
-    });
-    return true;
-  }
+  const botReplyId = interaction.message.id;
 
-  const url = getAnnouncementUrl(interaction.message?.embeds ?? []);
+  const url = getAnnouncementUrl(interaction.message.embeds);
   const existingChannelId = url?.split("/").at(-2);
   if (existingChannelId) {
     await replyEphemeral(interaction, {
@@ -467,7 +359,7 @@ export async function handleApprovalButton(
 }
 
 export async function handleAnnouncementChannelSelect(
-  interaction: AnnouncementChannelSelectInteraction,
+  interaction: ChannelSelectMenuInteraction,
   officerRoleId: string,
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(CHANNEL_SELECT_PREFIX)) return false;
@@ -492,7 +384,7 @@ export async function handleAnnouncementChannelSelect(
 }
 
 export async function handleConfirmAnnouncement(
-  interaction: ConfirmationButtonInteraction,
+  interaction: ButtonInteraction,
   officerRoleId: string,
   onPublished?: (details: PublishedDetails) => Promise<unknown>,
 ): Promise<boolean> {
@@ -515,7 +407,7 @@ export async function handleConfirmAnnouncement(
   }
 
   const [draftMessageId, selectedChannelId, botReplyId] = ids;
-  const reviewStartedAt = interaction.message?.createdTimestamp ?? 0;
+  const reviewStartedAt = interaction.message.createdTimestamp;
 
   if (publishing.has(draftMessageId)) {
     await interaction.update({
@@ -563,7 +455,7 @@ export async function handleConfirmAnnouncement(
 
     const targetChannel = await interaction.client.channels.fetch(targetChannelId);
 
-    if (!targetChannel?.isTextBased()) {
+    if (!targetChannel?.isSendable()) {
       await finish(MESSAGES.invalidChannel);
       return true;
     }
@@ -575,26 +467,25 @@ export async function handleConfirmAnnouncement(
       return true;
     }
 
-    let announcementId = existingMessageId;
-    if (announcementId) {
-      const announcement = await targetChannel.messages.fetch(announcementId);
-      await announcement.edit({
+    let announcement: Message;
+    if (existingMessageId) {
+      const previous = await targetChannel.messages.fetch(existingMessageId);
+      announcement = await previous.edit({
         content,
         attachments: [],
         files: attachmentUrls,
         allowedMentions: { parse: [] },
       });
     } else {
-      const sent = await targetChannel.send({
-        content: content || undefined,
+      announcement = await targetChannel.send({
+        content,
         files: attachmentUrls,
         nonce: draftMessageId,
         enforceNonce: true,
         allowedMentions: { parse: [], roles },
       });
-      announcementId = sent.id;
     }
-    const messageUrl = `https://discord.com/channels/${interaction.guildId}/${targetChannelId}/${announcementId}`;
+    const messageUrl = announcement.url;
 
     // A status-edit failure must not make a successful post appear to fail.
     try {
@@ -642,7 +533,7 @@ export async function handleConfirmAnnouncement(
 }
 
 export async function handleSubmitDraftCommand(
-  interaction: SubmitDraftInteraction,
+  interaction: MessageContextMenuCommandInteraction,
   officerRoleId: string,
 ): Promise<boolean> {
   if (interaction.commandName !== SUBMIT_DRAFT_COMMAND_NAME) return false;
