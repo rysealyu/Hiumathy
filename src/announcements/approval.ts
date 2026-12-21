@@ -89,7 +89,7 @@ export interface TextSendableChannel {
     files?: readonly string[];
     nonce?: string;
     enforceNonce?: boolean;
-  }): Promise<unknown>;
+  }): Promise<{ readonly id: string }>;
 }
 
 interface GuildAnnouncementInteraction {
@@ -113,7 +113,6 @@ interface GuildAnnouncementInteraction {
   };
   reply(options: InteractionReplyOptions): Promise<unknown>;
   update(options: Omit<InteractionReplyOptions, "flags">): Promise<unknown>;
-  deleteReply(): Promise<unknown>;
   deferUpdate(): Promise<unknown>;
   editReply(options: { content: string; components: [] }): Promise<unknown>;
 }
@@ -124,6 +123,15 @@ export type ConfirmationButtonInteraction = GuildAnnouncementInteraction;
 export interface AnnouncementChannelSelectInteraction extends GuildAnnouncementInteraction {
   readonly values: readonly string[];
 }
+
+export interface PublishedDetails {
+  authorId: string;
+  approverId: string;
+  targetChannelId: string;
+  messageUrl: string;
+}
+
+type IdTuples = { 1: [string]; 2: [string, string]; 3: [string, string, string] };
 
 type DraftStatus =
   | { state: "pending"; draftId: string; authorId: string }
@@ -150,10 +158,14 @@ function getActorRoleIds({ member }: Pick<GuildAnnouncementInteraction, "member"
   return "cache" in roles ? [...roles.cache.keys()] : [...roles];
 }
 
-function parseIds(customId: string, prefix: string, count: number): string[] | undefined {
+function parseIds<N extends keyof IdTuples>(
+  customId: string,
+  prefix: string,
+  count: N,
+): IdTuples[N] | undefined {
   const parts = customId.slice(prefix.length).split(":");
   if (parts.length !== count || !parts.every(isDiscordId)) return undefined;
-  return parts;
+  return parts as IdTuples[N];
 }
 
 function replyEphemeral(
@@ -163,12 +175,12 @@ function replyEphemeral(
   return interaction.reply({ ...options, flags: MessageFlags.Ephemeral });
 }
 
-async function authorizeOfficer(
+async function authorizeOfficer<N extends keyof IdTuples>(
   interaction: GuildAnnouncementInteraction,
   prefix: string,
   officerRoleId: string,
-  idCount: number,
-): Promise<string[] | undefined> {
+  idCount: N,
+): Promise<IdTuples[N] | undefined> {
   const ids = parseIds(interaction.customId, prefix, idCount);
 
   if (!interaction.guildId || !ids) {
@@ -184,12 +196,21 @@ async function authorizeOfficer(
   return ids;
 }
 
-function isPublishedPrompt(message: FetchedMessage, draftId: string, botId: string): boolean {
-  return (
-    message.author.id === botId &&
-    message.embeds.some(
-      (embed) => embed.title === PUBLISHED_TITLE && embed.footer?.text === draftFooter(draftId),
-    )
+/** Looks for this bot's "published" embed for the draft. */
+async function wasPublished(
+  messages: NonNullable<GuildAnnouncementInteraction["channel"]>["messages"],
+  draftId: string,
+  botReply: FetchedMessage,
+): Promise<boolean> {
+  const nearDraft = await messages.fetch({ after: draftId, limit: 100 });
+  const latest = await messages.fetch({ limit: 100 });
+
+  return [botReply, ...nearDraft.values(), ...latest.values()].some(
+    (message) =>
+      message.author.id === botReply.author.id &&
+      message.embeds.some(
+        (embed) => embed.title === PUBLISHED_TITLE && embed.footer?.text === draftFooter(draftId),
+      ),
   );
 }
 
@@ -309,7 +330,6 @@ export async function replyWithApprovalButton(
 export async function handleApprovalButton(
   interaction: ApprovalButtonInteraction,
   officerRoleId: string,
-  _announcementsChannelId: string,
 ): Promise<boolean> {
   if (!interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX)) return false;
 
@@ -317,10 +337,6 @@ export async function handleApprovalButton(
   if (!ids) return true;
 
   const [draftMessageId] = ids;
-  if (!draftMessageId) {
-    await replyEphemeral(interaction, { content: MESSAGES.invalidInteraction });
-    return true;
-  }
 
   // Only valid at this step: the Approve button sits on the bot's public reply.
   // Later steps are ephemeral, so the ID has to ride along in the custom IDs.
@@ -349,10 +365,6 @@ export async function handleAnnouncementChannelSelect(
   if (!ids) return true;
 
   const [draftMessageId, botReplyId] = ids;
-  if (draftMessageId === undefined || botReplyId === undefined) {
-    await replyEphemeral(interaction, { content: MESSAGES.invalidInteraction });
-    return true;
-  }
 
   const selectedChannelId = interaction.values.length === 1 ? interaction.values[0] : undefined;
   if (!isDiscordId(selectedChannelId)) {
@@ -371,6 +383,7 @@ export async function handleAnnouncementChannelSelect(
 export async function handleConfirmAnnouncement(
   interaction: ConfirmationButtonInteraction,
   officerRoleId: string,
+  onPublished?: (details: PublishedDetails) => Promise<unknown>,
 ): Promise<boolean> {
   if (interaction.customId.startsWith(CANCEL_BUTTON_PREFIX)) {
     await interaction.update({
@@ -382,23 +395,15 @@ export async function handleConfirmAnnouncement(
 
   if (!interaction.customId.startsWith(CONFIRM_BUTTON_PREFIX)) return false;
 
-  // Verify the officer role
-  if (!interaction.guildId || !isOfficer(getActorRoleIds(interaction), officerRoleId)) {
-    await replyEphemeral(interaction, { content: MESSAGES.notOfficer });
-    return true;
-  }
+  const ids = await authorizeOfficer(interaction, CONFIRM_BUTTON_PREFIX, officerRoleId, 3);
+  if (!ids) return true;
 
-  const parsed = parseIds(interaction.customId, CONFIRM_BUTTON_PREFIX, 3);
-  if (!parsed || !interaction.channel) {
+  if (!interaction.channel) {
     await replyEphemeral(interaction, { content: MESSAGES.invalidInteraction });
     return true;
   }
 
-  const [draftMessageId, targetChannelId, botReplyId] = parsed;
-  if (!isDiscordId(draftMessageId) || !isDiscordId(targetChannelId) || !isDiscordId(botReplyId)) {
-    await replyEphemeral(interaction, { content: MESSAGES.invalidInteraction });
-    return true;
-  }
+  const [draftMessageId, targetChannelId, botReplyId] = ids;
 
   if (publishing.has(draftMessageId)) {
     await interaction.update({
@@ -416,13 +421,7 @@ export async function handleConfirmAnnouncement(
     await interaction.deferUpdate(); // answers Discord within 3 seconds
 
     const botReply = await messages.fetch({ message: botReplyId, force: true });
-    const nearDraft = await messages.fetch({ after: draftMessageId, limit: 100 });
-    const latest = await messages.fetch({ limit: 100 });
-
-    const alreadyPublished = [botReply, ...nearDraft.values(), ...latest.values()].some((m) =>
-      isPublishedPrompt(m, draftMessageId, botReply.author.id),
-    );
-    if (alreadyPublished) {
+    if (await wasPublished(messages, draftMessageId, botReply)) {
       await finish("This draft has already been published.");
       return true;
     }
@@ -442,7 +441,7 @@ export async function handleConfirmAnnouncement(
       return true;
     }
 
-    await targetChannel.send({
+    const sent = await targetChannel.send({
       content: draftMessage.content || undefined,
       files: attachmentUrls,
       nonce: draftMessageId,
@@ -467,6 +466,17 @@ export async function handleConfirmAnnouncement(
       });
     } catch (editError) {
       console.error("Failed to update the screening reply:", editError);
+    }
+
+    try {
+      await onPublished?.({
+        authorId: draftMessage.author.id,
+        approverId: interaction.user.id,
+        targetChannelId,
+        messageUrl: `https://discord.com/channels/${interaction.guildId}/${targetChannelId}/${sent.id}`,
+      });
+    } catch (logError) {
+      console.error("Failed to log the announcement:", logError);
     }
 
     await finish(`Announcement successfully published to <#${targetChannelId}>!`);
