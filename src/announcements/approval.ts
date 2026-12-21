@@ -56,21 +56,44 @@ export interface ScreeningMessage {
 export interface EditMessageOptions {
   content?: string | null;
   embeds?: EmbedBuilder[];
-  components?: [];
+  components?: ActionRowBuilder<ButtonBuilder>[];
   allowedMentions?: { parse: [] };
+  attachments?: [];
+  files?: readonly string[];
+}
+
+interface PromptEmbed {
+  readonly title?: string | null;
+  readonly footer?: { readonly text: string } | null;
+  readonly fields?: readonly { readonly name: string; readonly value: string }[];
+}
+
+interface MessageFetcher {
+  fetch(message: string | { message: string; force: boolean }): Promise<FetchedMessage>;
+  fetch(query: { limit: number; after?: string }): Promise<{
+    values(): IterableIterator<FetchedMessage>;
+  }>;
+}
+
+export interface EditedDraft {
+  readonly id: string;
+  readonly channelId: string;
+  readonly editedTimestamp: number | null;
+  readonly author: { readonly id: string; readonly bot: boolean };
+  readonly channel: { readonly messages: MessageFetcher };
+  readonly client: { readonly user: { readonly id: string } };
 }
 
 export interface FetchedMessage {
   readonly content: string;
+  readonly createdTimestamp: number;
+  readonly editedTimestamp: number | null;
   readonly author: { readonly id: string };
   readonly attachments: {
     readonly size: number;
     values(): IterableIterator<{ readonly url: string }>;
   };
-  readonly embeds: readonly {
-    readonly title?: string | null;
-    readonly footer?: { readonly text: string } | null;
-  }[];
+  readonly embeds: readonly PromptEmbed[];
   edit(options: EditMessageOptions): Promise<unknown>;
 }
 
@@ -89,7 +112,9 @@ export interface TextSendableChannel {
     files?: readonly string[];
     nonce?: string;
     enforceNonce?: boolean;
+    allowedMentions?: { parse: "roles"[] };
   }): Promise<{ readonly id: string }>;
+  readonly messages: { fetch(messageId: string): Promise<Pick<FetchedMessage, "edit">> };
 }
 
 interface GuildAnnouncementInteraction {
@@ -97,15 +122,12 @@ interface GuildAnnouncementInteraction {
   readonly guildId: string | null;
   readonly user: { readonly id: string };
   readonly member: InteractionMember | null;
-  readonly message: { readonly id: string } | null;
-  readonly channel: {
-    readonly messages: {
-      fetch(message: string | { message: string; force: boolean }): Promise<FetchedMessage>;
-      fetch(query: { limit: number; after?: string }): Promise<{
-        values(): IterableIterator<FetchedMessage>;
-      }>;
-    };
+  readonly message: {
+    readonly id: string;
+    readonly createdTimestamp: number;
+    readonly embeds: readonly PromptEmbed[];
   } | null;
+  readonly channel: { readonly messages: MessageFetcher } | null;
   readonly client: {
     readonly channels: {
       fetch(channelId: string): Promise<TextSendableChannel | null>;
@@ -134,13 +156,14 @@ export interface PublishedDetails {
 type IdTuples = { 1: [string]; 2: [string, string]; 3: [string, string, string] };
 
 type DraftStatus =
-  | { state: "pending"; draftId: string; authorId: string }
+  | { state: "pending"; draftId: string; authorId: string; announcementUrl?: string | undefined }
   | {
       state: "published";
       draftId: string;
       authorId: string;
       approverId: string;
       targetChannelId: string;
+      announcementUrl: string;
     };
 
 // #endregion
@@ -196,23 +219,30 @@ async function authorizeOfficer<N extends keyof IdTuples>(
   return ids;
 }
 
-/** Looks for this bot's "published" embed for the draft. */
-async function wasPublished(
-  messages: NonNullable<GuildAnnouncementInteraction["channel"]>["messages"],
+/** The link to the live announcement, stored in the status embed. */
+function getAnnouncementUrl(embeds: readonly PromptEmbed[]): string | undefined {
+  const field = embeds.flatMap((e) => e.fields ?? []).find((f) => f.name === "Announcement");
+  return field?.value.match(/https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+/)?.[0];
+}
+
+/** This bot's status replies for a draft, within the searched range. */
+async function findPrompts(
+  messages: MessageFetcher,
   draftId: string,
-  botReply: FetchedMessage,
-): Promise<boolean> {
+  botId: string,
+): Promise<FetchedMessage[]> {
   const nearDraft = await messages.fetch({ after: draftId, limit: 100 });
   const latest = await messages.fetch({ limit: 100 });
 
-  return [botReply, ...nearDraft.values(), ...latest.values()].some(
+  return [...nearDraft.values(), ...latest.values()].filter(
     (message) =>
-      message.author.id === botReply.author.id &&
-      message.embeds.some(
-        (embed) => embed.title === PUBLISHED_TITLE && embed.footer?.text === draftFooter(draftId),
-      ),
+      message.author.id === botId &&
+      message.embeds.some((embed) => embed.footer?.text === draftFooter(draftId)),
   );
 }
+
+const isPublished = (message: FetchedMessage): boolean =>
+  message.embeds.some((embed) => embed.title === PUBLISHED_TITLE);
 
 // #endregion
 
@@ -227,6 +257,13 @@ function buildStatusEmbed(status: DraftStatus): EmbedBuilder {
   const embed = new EmbedBuilder()
     .setFooter({ text: draftFooter(status.draftId) })
     .setTimestamp();
+
+  if (status.announcementUrl) {
+    embed.addFields({
+      name: "Announcement",
+      value: `[Jump to announcement](${status.announcementUrl})`,
+    });
+  }
 
   if (status.state === "pending") {
     return embed
@@ -327,6 +364,41 @@ export async function replyWithApprovalButton(
   return true;
 }
 
+/** Puts a published draft back into review after its author edits it. */
+export async function handleDraftEdited(
+  draft: EditedDraft,
+  screeningChannelId: string,
+): Promise<boolean> {
+  const { editedTimestamp } = draft;
+  if (draft.channelId !== screeningChannelId || draft.author.bot || !editedTimestamp) {
+    return false;
+  }
+
+  const prompts = await findPrompts(draft.channel.messages, draft.id, draft.client.user.id);
+  // Skip updates that aren't newer than the publish, such as link previews loading.
+  const outdated = new Map(
+    prompts
+      .filter((p) => isPublished(p) && editedTimestamp > (p.editedTimestamp ?? p.createdTimestamp))
+      .map((p) => [p.createdTimestamp, p]), // the two searches can overlap
+  );
+
+  for (const prompt of outdated.values()) {
+    await prompt.edit({
+      embeds: [
+        buildStatusEmbed({
+          state: "pending",
+          draftId: draft.id,
+          authorId: draft.author.id,
+          announcementUrl: getAnnouncementUrl(prompt.embeds),
+        }),
+      ],
+      components: [buildApprovalRow(draft.id)],
+      allowedMentions: { parse: [] },
+    });
+  }
+  return outdated.size > 0;
+}
+
 export async function handleApprovalButton(
   interaction: ApprovalButtonInteraction,
   officerRoleId: string,
@@ -344,6 +416,16 @@ export async function handleApprovalButton(
   if (!botReplyId) {
     await replyEphemeral(interaction, {
       content: "Could not find the original bot message. Please try again.",
+    });
+    return true;
+  }
+
+  const url = getAnnouncementUrl(interaction.message?.embeds ?? []);
+  const existingChannelId = url?.split("/").at(-2);
+  if (existingChannelId) {
+    await replyEphemeral(interaction, {
+      content: `Update the existing announcement in <#${existingChannelId}>?`,
+      components: [buildConfirmationRow(draftMessageId, existingChannelId, botReplyId)],
     });
     return true;
   }
@@ -403,7 +485,8 @@ export async function handleConfirmAnnouncement(
     return true;
   }
 
-  const [draftMessageId, targetChannelId, botReplyId] = ids;
+  const [draftMessageId, selectedChannelId, botReplyId] = ids;
+  const reviewStartedAt = interaction.message?.createdTimestamp ?? 0;
 
   if (publishing.has(draftMessageId)) {
     await interaction.update({
@@ -421,12 +504,26 @@ export async function handleConfirmAnnouncement(
     await interaction.deferUpdate(); // answers Discord within 3 seconds
 
     const botReply = await messages.fetch({ message: botReplyId, force: true });
-    if (await wasPublished(messages, draftMessageId, botReply)) {
+    const prompts = [
+      botReply,
+      ...(await findPrompts(messages, draftMessageId, botReply.author.id)),
+    ];
+    if (prompts.some(isPublished)) {
       await finish("This draft has already been published.");
       return true;
     }
 
+    // Set if this draft was published before, so we edit instead of posting again.
+    const existingUrl = prompts.map((p) => getAnnouncementUrl(p.embeds)).find(Boolean);
+    const [existingChannelId, existingMessageId] = existingUrl?.split("/").slice(-2) ?? [];
+    const targetChannelId = existingChannelId ?? selectedChannelId;
+
     const draftMessage = await messages.fetch(draftMessageId);
+    if ((draftMessage.editedTimestamp ?? 0) > reviewStartedAt) {
+      await finish("The draft changed during review. Click Approve again.");
+      return true;
+    }
+
     const targetChannel = await interaction.client.channels.fetch(targetChannelId);
 
     if (!targetChannel?.isTextBased()) {
@@ -441,12 +538,26 @@ export async function handleConfirmAnnouncement(
       return true;
     }
 
-    const sent = await targetChannel.send({
-      content: draftMessage.content || undefined,
-      files: attachmentUrls,
-      nonce: draftMessageId,
-      enforceNonce: true,
-    });
+    let announcementId = existingMessageId;
+    if (announcementId) {
+      const announcement = await targetChannel.messages.fetch(announcementId);
+      await announcement.edit({
+        content: draftMessage.content,
+        attachments: [], // drop the old files
+        files: attachmentUrls,
+        allowedMentions: { parse: [] },
+      });
+    } else {
+      const sent = await targetChannel.send({
+        content: draftMessage.content || undefined,
+        files: attachmentUrls,
+        nonce: draftMessageId,
+        enforceNonce: true,
+        allowedMentions: { parse: ["roles"] },
+      });
+      announcementId = sent.id;
+    }
+    const messageUrl = `https://discord.com/channels/${interaction.guildId}/${targetChannelId}/${announcementId}`;
 
     // Inner try/catch: a failed edit must not look like a failed post.
     try {
@@ -459,6 +570,7 @@ export async function handleConfirmAnnouncement(
             authorId: draftMessage.author.id, // taken from the draft itself
             approverId: interaction.user.id,
             targetChannelId,
+            announcementUrl: messageUrl,
           }),
         ],
         components: [], // removes the Approve button
@@ -473,7 +585,7 @@ export async function handleConfirmAnnouncement(
         authorId: draftMessage.author.id,
         approverId: interaction.user.id,
         targetChannelId,
-        messageUrl: `https://discord.com/channels/${interaction.guildId}/${targetChannelId}/${sent.id}`,
+        messageUrl,
       });
     } catch (logError) {
       console.error("Failed to log the announcement:", logError);

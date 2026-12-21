@@ -1,12 +1,13 @@
 import { Events } from "discord.js";
 
-import type { BotModule } from "../core/module.ts";
 import { logPublishedAnnouncement } from "../core/action_logger.ts";
+import type { BotModule } from "../core/module.ts";
 
 import {
   handleAnnouncementChannelSelect,
   handleApprovalButton,
   handleConfirmAnnouncement,
+  handleDraftEdited,
   handleSubmitDraftCommand,
   replyWithApprovalButton,
 } from "./approval.ts";
@@ -34,6 +35,20 @@ export const announcementsModule: BotModule = {
           });
         });
       }
+    });
+
+    client.on(Events.MessageUpdate, (_oldMessage, newMessage) => {
+      void (async () => {
+        const draft = newMessage.partial ? await newMessage.fetch() : newMessage;
+        await handleDraftEdited(
+          draft as Parameters<typeof handleDraftEdited>[0],
+          screeningChannelId,
+        );
+      })().catch((error: unknown) => {
+        logger.error("Failed to handle draft edit", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     });
 
     client.on(Events.InteractionCreate, (interaction) => {
